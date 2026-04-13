@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+
+logs/
+uploads/
+backups/
+runtime/
+
+playwright-tests/node_modules/
+playwright-tests/test-results/
+
+data/node_state.json
+data/trace_records.json
+data/upgrade_tasks.json

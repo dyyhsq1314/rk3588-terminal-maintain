@@ -1,0 +1,20 @@
+{
+  "appName": "肺功能软件",
+  "processPattern": "lung|pulmonary|spiro|respir",
+  "executablePath": "",
+  "installDir": "",
+  "versionFile": "",
+  "startupCommand": "",
+  "inferenceCommand": "",
+  "inferenceWorkDir": "",
+  "inferenceExpectPattern": "",
+  "inferenceTimeoutSec": 60,
+  "autoInferenceAfterUpgrade": false,
+  "logPaths": [
+    "C:\\ProgramData\\LungApp\\logs\\app.log",
+    "C:\\ProgramData\\LungApp\\logs\\error.log",
+    "logs\\lung-function-service.log"
+  ],
+  "notes": "将可执行路径、安装目录、版本文件和日志路径替换为真实肺功能软件配置即可接入。",
+  "upgradeStrategy": "zip"
+}
