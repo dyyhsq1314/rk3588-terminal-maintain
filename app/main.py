@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import csv
+import io
 import json
 import logging
 from logging.handlers import RotatingFileHandler
@@ -22,6 +24,7 @@ import psutil
 from fastapi import FastAPI, File, Query, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from openpyxl import load_workbook
 
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
@@ -33,13 +36,16 @@ RUNTIME_DIR = ROOT_DIR / "runtime"
 UPLOAD_DIR = ROOT_DIR / "uploads"
 BACKUP_DIR = ROOT_DIR / "backups"
 BUNDLE_DIR = LOG_DIR / "bundles"
+TABLE_UPLOAD_DIR = UPLOAD_DIR / "tables"
+TABLE_RUNTIME_DIR = RUNTIME_DIR / "tables"
 
 NODE_STATE_FILE = DATA_DIR / "node_state.json"
 TRACE_RECORD_FILE = DATA_DIR / "trace_records.json"
 UPGRADE_TASK_FILE = DATA_DIR / "upgrade_tasks.json"
-LUNG_APP_PROFILE_FILE = DATA_DIR / "lung_app_profile.json"
+TABLE_TASK_FILE = DATA_DIR / "table_tasks.json"
+EDGE_APP_PROFILE_FILE = DATA_DIR / "edge_app_profile.json"
 MAINTENANCE_LOG_FILE = LOG_DIR / "edge-maintain-win.log"
-LUNG_RUNTIME_SAMPLE_LOG = LOG_DIR / "lung-function-service.log"
+EDGE_RUNTIME_SAMPLE_LOG = LOG_DIR / "edge-function-service.log"
 
 DEFAULT_SOFTWARE_VERSION = "0.1.0"
 WINDOWS_UPGRADE_STRATEGY = "zip"
@@ -57,7 +63,7 @@ LOGGER = logging.getLogger("edge-maintain-win")
 PROCESS_CACHE: dict[str, Any] = {"expiresAt": 0.0, "profileKey": "", "items": []}
 
 DEFAULT_PROFILE = {
-    "appName": "肺功能软件",
+    "appName": "边缘计算管理模块",
     "processPattern": "lung|pulmonary|spiro|respir",
     "executablePath": "",
     "installDir": "",
@@ -69,11 +75,11 @@ DEFAULT_PROFILE = {
     "inferenceTimeoutSec": 60,
     "autoInferenceAfterUpgrade": False,
     "logPaths": [
-        str(Path(os.environ.get("ProgramData", "C:\\ProgramData")) / "LungApp" / "logs" / "app.log"),
-        str(Path(os.environ.get("ProgramData", "C:\\ProgramData")) / "LungApp" / "logs" / "error.log"),
-        str(Path("logs") / "lung-function-service.log"),
+        str(Path(os.environ.get("ProgramData", "C:\\ProgramData")) / "EdgeApp" / "logs" / "app.log"),
+        str(Path(os.environ.get("ProgramData", "C:\\ProgramData")) / "EdgeApp" / "logs" / "error.log"),
+        str(Path("logs") / "edge-function-service.log"),
     ],
-    "notes": "将可执行路径、安装目录、版本文件和日志路径替换为真实肺功能软件配置即可接入。",
+    "notes": "将可执行路径、安装目录、版本文件和日志路径替换为真实边缘计算管理模块配置即可接入。",
     "upgradeStrategy": WINDOWS_UPGRADE_STRATEGY,
 }
 
@@ -143,7 +149,7 @@ def default_node_state() -> dict[str, Any]:
         "heartbeatCount": 0,
         "lastHeartbeatAt": "",
         "healthStatus": "warning",
-        "healthSummary": "等待识别本机肺功能软件。",
+        "healthSummary": "等待识别本机边缘计算管理模块。",
         "configBaselineAt": "",
         "configBaselineVersion": "",
         "lastValidationAt": "",
@@ -154,6 +160,7 @@ def default_node_state() -> dict[str, Any]:
         "inferenceStatus": "waiting",
         "lastInferenceSummary": "尚未执行推理测试。",
         "latestPackage": None,
+        "latestTableTask": None,
     }
 
 
@@ -221,13 +228,22 @@ def save_upgrade_tasks(tasks: list[dict[str, Any]]) -> None:
     write_json_file(UPGRADE_TASK_FILE, tasks)
 
 
+def load_table_tasks() -> list[dict[str, Any]]:
+    data = read_json_file(TABLE_TASK_FILE, [])
+    return data if isinstance(data, list) else []
+
+
+def save_table_tasks(tasks: list[dict[str, Any]]) -> None:
+    write_json_file(TABLE_TASK_FILE, tasks)
+
+
 def load_profile() -> dict[str, Any]:
-    return normalize_profile(read_json_file(LUNG_APP_PROFILE_FILE, DEFAULT_PROFILE))
+    return normalize_profile(read_json_file(EDGE_APP_PROFILE_FILE, DEFAULT_PROFILE))
 
 
 def save_profile(profile: dict[str, Any]) -> dict[str, Any]:
     normalized = normalize_profile(profile)
-    write_json_file(LUNG_APP_PROFILE_FILE, normalized)
+    write_json_file(EDGE_APP_PROFILE_FILE, normalized)
     return normalized
 
 
@@ -253,6 +269,13 @@ def append_upgrade_task_record(channel: str, action: str, target: str, status: s
     }
     tasks.append(task)
     save_upgrade_tasks(tasks)
+    return task
+
+
+def append_table_task_record(task: dict[str, Any]) -> dict[str, Any]:
+    tasks = load_table_tasks()
+    tasks.append(task)
+    save_table_tasks(tasks)
     return task
 
 
@@ -299,6 +322,133 @@ def format_elapsed(start_time: float | None) -> str:
     hours, remainder = divmod(seconds, 3600)
     minutes, secs = divmod(remainder, 60)
     return f"{hours:02d}:{minutes:02d}:{secs:02d}"
+
+
+def sanitize_table_headers(headers: list[Any], width: int) -> list[str]:
+    values = list(headers or [])
+    if len(values) < width:
+        values.extend([""] * (width - len(values)))
+    normalized: list[str] = []
+    seen: Counter[str] = Counter()
+    for index in range(width):
+        raw = str(values[index] if index < len(values) else "").strip()
+        header = raw or f"column_{index + 1}"
+        seen[header] += 1
+        if seen[header] > 1:
+            header = f"{header}_{seen[header]}"
+        normalized.append(header)
+    return normalized
+
+
+def rows_to_preview(rows: list[list[Any]], headers: list[str], limit: int = 8) -> list[dict[str, str]]:
+    preview: list[dict[str, str]] = []
+    for row in rows[:limit]:
+        cells = list(row)
+        if len(cells) < len(headers):
+            cells.extend([""] * (len(headers) - len(cells)))
+        preview.append({header: str(cells[index] or "") for index, header in enumerate(headers)})
+    return preview
+
+
+def read_csv_table(path: Path) -> dict[str, Any]:
+    raw = path.read_bytes()
+    encoding_used = "utf-8-sig"
+    decoded_text = ""
+    for encoding in ("utf-8-sig", "utf-8", "gb18030", "gbk"):
+        try:
+            decoded_text = raw.decode(encoding)
+            encoding_used = encoding
+            break
+        except UnicodeDecodeError:
+            continue
+    if not decoded_text:
+        decoded_text = raw.decode("latin-1", errors="ignore")
+        encoding_used = "latin-1"
+
+    sample = decoded_text[:4096]
+    try:
+        dialect = csv.Sniffer().sniff(sample, delimiters=",;\t|")
+    except csv.Error:
+        dialect = csv.excel
+
+    reader = csv.reader(io.StringIO(decoded_text), dialect)
+    all_rows = [[str(cell or "").strip() for cell in row] for row in reader]
+    non_empty_rows = [row for row in all_rows if any(str(cell).strip() for cell in row)]
+    if not non_empty_rows:
+        headers: list[str] = []
+        data_rows: list[list[str]] = []
+    else:
+        headers = sanitize_table_headers(non_empty_rows[0], max(len(non_empty_rows[0]), 1))
+        data_rows = non_empty_rows[1:]
+    max_width = len(headers)
+    if not max_width and data_rows:
+        max_width = max(len(row) for row in data_rows)
+        headers = sanitize_table_headers([], max_width)
+    missing_cell_count = 0
+    for row in data_rows:
+        padded = list(row) + [""] * max(0, len(headers) - len(row))
+        missing_cell_count += sum(1 for cell in padded[: len(headers)] if not str(cell).strip())
+    return {
+        "fileType": "csv",
+        "encoding": encoding_used,
+        "delimiter": getattr(dialect, "delimiter", ","),
+        "sheetName": "CSV",
+        "worksheetNames": ["CSV"],
+        "headers": headers,
+        "columnCount": len(headers),
+        "rowCount": len(data_rows),
+        "missingCellCount": missing_cell_count,
+        "previewRows": rows_to_preview(data_rows, headers),
+    }
+
+
+def read_excel_table(path: Path) -> dict[str, Any]:
+    workbook = load_workbook(path, read_only=True, data_only=True)
+    sheet = workbook.active
+    worksheet_names = list(workbook.sheetnames)
+    non_empty_rows: list[list[str]] = []
+    for row in sheet.iter_rows(values_only=True):
+        values = [str(cell).strip() if cell is not None else "" for cell in row]
+        if any(values):
+            non_empty_rows.append(values)
+
+    if not non_empty_rows:
+        headers: list[str] = []
+        data_rows: list[list[str]] = []
+    else:
+        headers = sanitize_table_headers(non_empty_rows[0], max(len(non_empty_rows[0]), 1))
+        data_rows = non_empty_rows[1:]
+    max_width = len(headers)
+    if not max_width and data_rows:
+        max_width = max(len(row) for row in data_rows)
+        headers = sanitize_table_headers([], max_width)
+    missing_cell_count = 0
+    for row in data_rows:
+        padded = list(row) + [""] * max(0, len(headers) - len(row))
+        missing_cell_count += sum(1 for cell in padded[: len(headers)] if not str(cell).strip())
+    result = {
+        "fileType": "excel",
+        "encoding": "binary",
+        "delimiter": "",
+        "sheetName": sheet.title,
+        "worksheetNames": worksheet_names,
+        "headers": headers,
+        "columnCount": len(headers),
+        "rowCount": len(data_rows),
+        "missingCellCount": missing_cell_count,
+        "previewRows": rows_to_preview(data_rows, headers),
+    }
+    workbook.close()
+    return result
+
+
+def analyze_table_file(path: Path) -> dict[str, Any]:
+    suffix = path.suffix.lower()
+    if suffix == ".csv":
+        return read_csv_table(path)
+    if suffix in {".xlsx", ".xlsm"}:
+        return read_excel_table(path)
+    raise RuntimeError("当前仅支持 CSV 和 Excel（.xlsx / .xlsm）文件。")
 
 
 def system_drive() -> str:
@@ -435,7 +585,7 @@ def auto_detect_profile(profile: dict[str, Any]) -> tuple[dict[str, Any], dict[s
     if process_candidates:
         chosen = process_candidates[0]
         exe = chosen.get("exe") or executable_path
-        name = chosen.get("name") or Path(exe).stem or "lung-app"
+        name = chosen.get("name") or Path(exe).stem or "edge-app"
         detected["processPattern"] = re.escape(Path(exe).stem or name)
         if exe:
             detected["executablePath"] = exe
@@ -464,9 +614,9 @@ def auto_detect_profile(profile: dict[str, Any]) -> tuple[dict[str, Any], dict[s
         "processCandidates": [{"summary": item["summary"]} for item in process_candidates],
         "versionCandidates": [{"summary": item} for item in version_candidates[:6]],
         "logCandidates": [{"summary": item} for item in log_candidates[:8]],
-        "summary": "已根据当前 Windows 环境自动识别并回填肺功能软件候选配置。"
+        "summary": "已根据当前 Windows 环境自动识别并回填边缘计算管理模块候选配置。"
         if process_candidates or version_candidates or log_candidates
-        else "当前没有找到明显的肺功能软件候选进程或日志，请手动填写。",
+        else "当前没有找到明显的边缘计算管理模块候选进程或日志，请手动填写。",
     }
     return save_profile(detected), detection
 
@@ -503,7 +653,7 @@ def profile_process_cache_key(profile: dict[str, Any]) -> str:
     )
 
 
-def get_lung_processes(profile: dict[str, Any], limit: int = 6) -> list[dict[str, Any]]:
+def get_edge_processes(profile: dict[str, Any], limit: int = 6) -> list[dict[str, Any]]:
     cache_key = profile_process_cache_key(profile)
     now = time.time()
     with CACHE_LOCK:
@@ -545,10 +695,10 @@ def current_software_version(profile: dict[str, Any]) -> str:
     return version or load_node_state().get("softwareVersion") or DEFAULT_SOFTWARE_VERSION
 
 
-def build_lung_app_snapshot() -> dict[str, Any]:
+def build_edge_app_snapshot() -> dict[str, Any]:
     profile = load_profile()
     node_state = load_node_state()
-    processes = get_lung_processes(profile)
+    processes = get_edge_processes(profile)
     runtime = {
         "status": "running" if processes else "waiting",
         "detected": bool(processes),
@@ -577,11 +727,11 @@ def build_node_snapshot() -> dict[str, Any]:
     cpu_usage = psutil.cpu_percent(interval=0.1)
     memory = psutil.virtual_memory()
     disk = psutil.disk_usage(system_drive())
-    lung_running = bool(get_lung_processes(profile, limit=2))
+    edge_running = bool(get_edge_processes(profile, limit=2))
 
     node_state["softwareVersion"] = software_version
-    node_state["healthStatus"] = "healthy" if lung_running else "warning"
-    node_state["healthSummary"] = "肺功能软件运行正常。" if lung_running else "暂未识别到肺功能软件进程。"
+    node_state["healthStatus"] = "healthy" if edge_running else "warning"
+    node_state["healthSummary"] = "边缘计算管理模块运行正常。" if edge_running else "暂未识别到边缘计算管理模块进程。"
     save_node_state(node_state)
 
     node = {
@@ -608,19 +758,20 @@ def build_node_snapshot() -> dict[str, Any]:
         {"label": "CPU 负载", "percent": cpu_usage, "detail": "Windows 本机处理器占用率。"},
         {"label": "内存占用", "percent": memory.percent, "detail": "本机内存资源使用情况。"},
         {"label": "磁盘占用", "percent": disk.percent, "detail": f"{system_drive()} 容量使用率。"},
-        {"label": "软件进程占用", "percent": 100.0 if lung_running else 15.0, "detail": "用于快速判断肺功能软件是否在运行。"},
+        {"label": "软件进程占用", "percent": 100.0 if edge_running else 15.0, "detail": "用于快速判断边缘计算管理模块是否在运行。"},
     ]
     return {"node": node, "resources": resources, "metrics": metrics, "interfaces": list_interfaces()}
 
 
 def build_node_services() -> dict[str, Any]:
     profile = load_profile()
-    processes = get_lung_processes(profile, limit=3)
+    processes = get_edge_processes(profile, limit=3)
     services = [
-        {"name": "edge-maintain-win-api", "label": "本地 Web 服务", "status": "running", "source": "process", "count": 1, "detail": "Windows 版运维子系统本地接口入口。"},
-        {"name": "lung-function-software", "label": "肺功能软件进程", "status": "running" if processes else "waiting", "source": "process", "count": len(processes), "detail": "根据进程匹配和可执行路径识别本机肺功能软件。"},
+        {"name": "edge-maintain-win-api", "label": "本地 Web 服务", "status": "running", "source": "process", "count": 1, "detail": "边缘计算管理模块运维系统本地接口入口。"},
+        {"name": "edge-function-software", "label": "边缘计算管理模块进程", "status": "running" if processes else "waiting", "source": "process", "count": len(processes), "detail": "根据进程匹配和可执行路径识别本机边缘计算管理模块。"},
         {"name": "upgrade-package-cache", "label": "升级包缓存", "status": "ready" if UPLOAD_DIR.exists() else "missing", "source": "filesystem", "count": len(list(UPLOAD_DIR.glob('*.zip'))), "detail": "用于存放本地 ZIP 升级包。"},
-        {"name": "log-bundle-store", "label": "日志归档存储", "status": "ready" if BUNDLE_DIR.exists() else "missing", "source": "filesystem", "count": len(list(BUNDLE_DIR.glob('*.zip'))), "detail": "用于打包保存肺功能软件和运维系统日志。"},
+        {"name": "table-upload-cache", "label": "表格处理缓存", "status": "ready" if TABLE_UPLOAD_DIR.exists() else "missing", "source": "filesystem", "count": len(list(TABLE_UPLOAD_DIR.glob('*'))), "detail": "用于存放 CSV 和 Excel 上传文件及处理缓存。"},
+        {"name": "log-bundle-store", "label": "日志归档存储", "status": "ready" if BUNDLE_DIR.exists() else "missing", "source": "filesystem", "count": len(list(BUNDLE_DIR.glob('*.zip'))), "detail": "用于打包保存边缘计算管理模块和运维系统日志。"},
         {"name": "trace-store", "label": "追溯记录存储", "status": "ready" if TRACE_RECORD_FILE.exists() else "missing", "source": "filesystem", "count": len(load_trace_records()), "detail": "记录升级、巡检、验证和配置调整留痕。"},
     ]
     return {"services": services, "totalSize": len(services)}
@@ -628,9 +779,9 @@ def build_node_services() -> dict[str, Any]:
 
 def collect_log_sources() -> list[dict[str, Any]]:
     profile = load_profile()
-    sources = [{"name": "运维系统日志", "path": str(MAINTENANCE_LOG_FILE), "description": "Windows 运维子系统自身运行日志。"}]
+    sources = [{"name": "运维系统日志", "path": str(MAINTENANCE_LOG_FILE), "description": "边缘计算管理模块运维系统自身运行日志。"}]
     for index, path_text in enumerate(profile.get("logPaths", []), 1):
-        sources.append({"name": f"肺功能软件日志 {index}", "path": path_text, "description": "肺功能软件运行或错误日志。"})
+        sources.append({"name": f"边缘计算管理模块日志 {index}", "path": path_text, "description": "边缘计算管理模块运行或错误日志。"})
     normalized = []
     seen = set()
     for item in sources:
@@ -688,28 +839,28 @@ def build_upgrade_snapshot() -> dict[str, Any]:
             "key": "local-upgrade",
             "status": "ready",
             "entry": "POST /action/upgradePackage + maintenanceAction?action=local-upgrade",
-            "description": "上传 ZIP 升级包后覆盖安装目录并尝试重启肺功能软件。",
+            "description": "上传 ZIP 升级包后覆盖安装目录并尝试重启边缘计算管理模块。",
         },
         {
             "name": "重启软件",
             "key": "restart-software",
             "status": "ready",
             "entry": "maintenanceAction?action=restart-software",
-            "description": "停止并重新拉起肺功能软件进程。",
+            "description": "停止并重新拉起边缘计算管理模块进程。",
         },
         {
             "name": "打包日志",
             "key": "collect-logs",
             "status": "ready",
             "entry": "maintenanceAction?action=collect-logs",
-            "description": "将肺功能软件日志和运维日志打成 ZIP 包。",
+            "description": "将边缘计算管理模块日志和运维日志打成 ZIP 包。",
         },
         {
             "name": "推理测试",
             "key": "run-inference-test",
             "status": "ready" if profile.get("inferenceCommand") else "waiting",
             "entry": "maintenanceAction?action=run-inference-test",
-            "description": "执行肺功能软件推理测试命令，并把结果写入任务与追溯记录。",
+            "description": "执行边缘计算管理模块推理测试命令，并把结果写入任务与追溯记录。",
         },
     ]
     status_counter = Counter(item.get("status", "waiting") for item in tasks)
@@ -734,6 +885,27 @@ def build_upgrade_snapshot() -> dict[str, Any]:
     }
 
 
+def build_table_snapshot() -> dict[str, Any]:
+    tasks = load_table_tasks()
+    node_state = load_node_state()
+    latest_task = tasks[-1] if tasks else None
+    type_counter = Counter(item.get("fileType", "unknown") for item in tasks)
+    summary = {
+        "totalCount": len(tasks),
+        "csvCount": type_counter.get("csv", 0),
+        "excelCount": type_counter.get("excel", 0),
+        "totalRows": sum(int(item.get("rowCount", 0)) for item in tasks),
+        "latestUploadedAt": latest_task.get("uploadedAt", "-") if latest_task else "-",
+        "latestStatus": latest_task.get("status", "waiting") if latest_task else "waiting",
+    }
+    return {
+        "summary": summary,
+        "latestTask": latest_task or node_state.get("latestTableTask"),
+        "tasks": list(reversed(tasks[-8:])),
+        "supportedTypes": [".csv", ".xlsx", ".xlsm"],
+    }
+
+
 def build_trace_snapshot() -> dict[str, Any]:
     records = load_trace_records()
     tasks = load_upgrade_tasks()
@@ -753,17 +925,18 @@ def build_trace_snapshot() -> dict[str, Any]:
         {"name": "节点状态", "status": "ready" if NODE_STATE_FILE.exists() else "missing", "detail": "记录本机资源、心跳和当前软件版本。", "path": str(NODE_STATE_FILE)},
         {"name": "追溯记录", "status": "ready" if TRACE_RECORD_FILE.exists() else "missing", "detail": "记录升级、巡检、验证和配置留痕。", "path": str(TRACE_RECORD_FILE)},
         {"name": "升级任务", "status": "ready" if UPGRADE_TASK_FILE.exists() else "missing", "detail": "记录升级包执行、重启和日志打包结果。", "path": str(UPGRADE_TASK_FILE)},
-        {"name": "软件配置", "status": "ready" if LUNG_APP_PROFILE_FILE.exists() else "missing", "detail": "记录肺功能软件进程匹配、安装目录和日志路径。", "path": str(LUNG_APP_PROFILE_FILE)},
+        {"name": "表格处理记录", "status": "ready" if TABLE_TASK_FILE.exists() else "missing", "detail": "记录 CSV / Excel 上传处理结果与预览摘要。", "path": str(TABLE_TASK_FILE)},
+        {"name": "软件配置", "status": "ready" if EDGE_APP_PROFILE_FILE.exists() else "missing", "detail": "记录边缘计算管理模块进程匹配、安装目录和日志路径。", "path": str(EDGE_APP_PROFILE_FILE)},
         {"name": "日志归档目录", "status": "ready" if BUNDLE_DIR.exists() else "missing", "detail": "存放打包后的日志归档 ZIP。", "path": str(BUNDLE_DIR)},
     ]
     latest_upgrade = next((item for item in reversed(tasks) if item.get("action") == "local-upgrade"), None)
     checkpoints = [
-        {"title": "节点建档", "status": "completed", "value": node_state.get("createdAt") or "-", "detail": "Windows 运维子系统在本机建档时间。"},
+        {"title": "节点建档", "status": "completed", "value": node_state.get("createdAt") or "-", "detail": "边缘计算管理模块运维系统在本机建档时间。"},
         {"title": "最近心跳", "status": "completed" if node_state.get("lastHeartbeatAt") else "waiting", "value": node_state.get("lastHeartbeatAt") or "-", "detail": f"累计 {node_state.get('heartbeatCount', 0)} 次本机心跳写入。"},
         {"title": "配置基线", "status": "completed" if node_state.get("configBaselineAt") else "waiting", "value": node_state.get("configBaselineAt") or "-", "detail": node_state.get("configBaselineVersion") or "尚未记录配置基线。"},
         {"title": "维护验证", "status": node_state.get("validationStatus") or "waiting", "value": node_state.get("lastValidationAt") or "-", "detail": "记录升级或维护后的验证确认时间。"},
         {"title": "推理测试", "status": node_state.get("inferenceStatus") or "waiting", "value": node_state.get("lastInferenceAt") or "-", "detail": node_state.get("lastInferenceSummary") or "尚未执行推理测试。"},
-        {"title": "巡检记录", "status": node_state.get("patrolStatus") or "waiting", "value": node_state.get("lastPatrolAt") or "-", "detail": "记录本机肺功能软件日常巡检时间。"},
+        {"title": "巡检记录", "status": node_state.get("patrolStatus") or "waiting", "value": node_state.get("lastPatrolAt") or "-", "detail": "记录本机边缘计算管理模块日常巡检时间。"},
         {"title": "最近升级", "status": latest_upgrade.get("status") if latest_upgrade else "waiting", "value": latest_upgrade.get("time") if latest_upgrade else "-", "detail": latest_upgrade.get("summary") if latest_upgrade else "尚未执行本地升级。"},
     ]
     summary = {
@@ -793,10 +966,10 @@ def stop_matching_processes(profile: dict[str, Any]) -> tuple[int, str]:
     return stopped, f"已停止 {stopped} 个匹配进程。"
 
 
-def start_lung_software(profile: dict[str, Any]) -> str:
+def start_edge_software(profile: dict[str, Any]) -> str:
     startup_command = str(profile.get("startupCommand") or "").strip()
     if not startup_command:
-        raise RuntimeError("未配置启动命令，无法重启肺功能软件。")
+        raise RuntimeError("未配置启动命令，无法重启边缘计算管理模块。")
     install_dir = str(profile.get("installDir") or "").strip()
     cwd = install_dir if install_dir and Path(install_dir).exists() else None
     subprocess.Popen(
@@ -830,11 +1003,11 @@ def execute_inference_test(
     package_name: str | None = None,
 ) -> dict[str, Any]:
     command = str(profile.get("inferenceCommand") or "").strip()
-    target_name = target or profile.get("appName", "肺功能软件")
+    target_name = target or profile.get("appName", "边缘计算管理模块")
     run_at = now_text()
     if not command:
         summary = "未配置推理测试命令，无法执行升级后验证。"
-        output = "请先在“肺功能软件本体监控”里填写推理测试命令。"
+        output = "请先在“边缘计算管理模块本体监控”里填写推理测试命令。"
         task = append_upgrade_task_record(channel, action_name, target_name, "warning", summary, output)
         update_node_state_checkpoint(lastInferenceAt=run_at, inferenceStatus="warning", lastInferenceSummary=summary)
         append_trace_record("推理测试", summary, "待确认")
@@ -935,7 +1108,7 @@ def perform_local_upgrade(package_id: str | None) -> tuple[str, str, dict[str, A
 
     try:
         merge_tree(stage_root, install_path)
-        start_message = start_lung_software(profile)
+        start_message = start_edge_software(profile)
         version = current_software_version(profile)
         update_node_state_checkpoint(softwareVersion=version)
         output_parts = [
@@ -951,7 +1124,7 @@ def perform_local_upgrade(package_id: str | None) -> tuple[str, str, dict[str, A
                 profile,
                 action_name="post-upgrade-inference",
                 channel="post-upgrade",
-                target=profile.get("appName", "肺功能软件"),
+                target=profile.get("appName", "边缘计算管理模块"),
                 package_name=package.get("fileName"),
             )
             output_parts.append(f"升级后推理测试：{inference_result['summary']}")
@@ -991,7 +1164,7 @@ def create_log_bundle() -> tuple[str, Path]:
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="肺功能软件 Windows 运维子系统")
+    app = FastAPI(title="边缘计算管理模块运维系统")
 
     @app.on_event("startup")
     def on_startup() -> None:
@@ -1019,10 +1192,11 @@ def create_app() -> FastAPI:
         datas = {
             "node": snapshot["node"],
             "modules": [
-                {"key": "node", "title": "肺功能软件运行节点", "status": "ready", "summary": "已补齐 Windows 本机运行环境、资源状态、网络接口和软件服务状态展示。", "nextStep": "继续接入更多本机设备自检和异常告警规则。"},
-                {"key": "log", "title": "肺功能软件日志诊断", "status": "ready", "summary": "已接入肺功能软件日志和维护系统日志快照，支持等级统计与异常摘要。", "nextStep": "继续细化日志来源分类和错误归因规则。"},
-                {"key": "upgrade", "title": "肺功能软件升级维护", "status": "ready", "summary": "已支持 ZIP 本地升级、软件重启、日志打包和升级后推理测试，结果会同步写入任务回执。", "nextStep": "继续补齐更严格的升级校验、回滚检查和推理结果判定。"},
-                {"key": "trace", "title": "肺功能软件运行追溯", "status": "ready", "summary": "已支持验证、基线、巡检和升级留痕，开始形成持续运维闭环。", "nextStep": "继续补齐更细的配置审计和操作追踪。"},
+                {"key": "node", "title": "边缘计算管理模块运行节点", "status": "ready", "summary": "已补齐 Windows 本机运行环境、资源状态、网络接口和软件服务状态展示。", "nextStep": "继续接入更多本机设备自检和异常告警规则。"},
+                {"key": "log", "title": "边缘计算管理模块日志诊断", "status": "ready", "summary": "已接入边缘计算管理模块日志和维护系统日志快照，支持等级统计与异常摘要。", "nextStep": "继续细化日志来源分类和错误归因规则。"},
+                {"key": "upgrade", "title": "边缘计算管理模块升级维护", "status": "ready", "summary": "已支持 ZIP 本地升级、软件重启、日志打包和升级后推理测试，结果会同步写入任务回执。", "nextStep": "继续补齐更严格的升级校验、回滚检查和推理结果判定。"},
+                {"key": "table", "title": "边缘计算管理模块表格处理", "status": "ready", "summary": "已支持 CSV 和 Excel 上传处理，能够生成表头、行列统计和预览摘要。", "nextStep": "继续补齐字段映射、清洗规则和结果导出能力。"},
+                {"key": "trace", "title": "边缘计算管理模块运行追溯", "status": "ready", "summary": "已支持验证、基线、巡检和升级留痕，开始形成持续运维闭环。", "nextStep": "继续补齐更细的配置审计和操作追踪。"},
             ],
         }
         return success_response(datas)
@@ -1046,12 +1220,12 @@ def create_app() -> FastAPI:
     def node_services() -> JSONResponse:
         return success_response(build_node_services())
 
-    @app.get("/action/lungAppSnapshot")
-    def lung_app_snapshot() -> JSONResponse:
-        return success_response(build_lung_app_snapshot())
+    @app.get("/action/edgeAppSnapshot")
+    def edge_app_snapshot() -> JSONResponse:
+        return success_response(build_edge_app_snapshot())
 
-    @app.get("/action/lungAppProfile")
-    def lung_app_profile(
+    @app.get("/action/edgeAppProfile")
+    def edge_app_profile(
         appName: str | None = Query(default=None),
         processPattern: str | None = Query(default=None),
         executablePath: str | None = Query(default=None),
@@ -1095,23 +1269,23 @@ def create_app() -> FastAPI:
             if logPaths is not None:
                 profile["logPaths"] = [item.strip() for item in re.split(r"[\r\n;,]+", logPaths) if item.strip()]
             saved = save_profile(profile)
-            append_trace_record("配置调整", "已在前端保存肺功能软件接入配置。", "完成")
-            log_line("info", "lung app profile saved from frontend")
-            datas = build_lung_app_snapshot()
+            append_trace_record("配置调整", "已在前端保存边缘计算管理模块接入配置。", "完成")
+            log_line("info", "edge app profile saved from frontend")
+            datas = build_edge_app_snapshot()
             datas["profile"] = saved
-            datas["summary"] = "肺功能软件配置已保存。"
+            datas["summary"] = "边缘计算管理模块配置已保存。"
             return success_response(datas)
 
-        datas = build_lung_app_snapshot()
-        datas["summary"] = "已读取当前肺功能软件配置。"
+        datas = build_edge_app_snapshot()
+        datas["summary"] = "已读取当前边缘计算管理模块配置。"
         return success_response(datas)
 
-    @app.get("/action/lungAppAutoDetect")
-    def lung_app_auto_detect() -> JSONResponse:
+    @app.get("/action/edgeAppAutoDetect")
+    def edge_app_auto_detect() -> JSONResponse:
         profile = load_profile()
         detected_profile, detection = auto_detect_profile(profile)
         append_trace_record("自动识别", detection["summary"], "完成" if detection["processCandidates"] or detection["logCandidates"] or detection["versionCandidates"] else "待确认")
-        datas = build_lung_app_snapshot()
+        datas = build_edge_app_snapshot()
         datas["profile"] = detected_profile
         datas["detection"] = detection
         datas["summary"] = detection["summary"]
@@ -1120,6 +1294,62 @@ def create_app() -> FastAPI:
     @app.get("/action/logSnapshot")
     def log_snapshot() -> JSONResponse:
         return success_response(build_log_snapshot())
+
+    @app.post("/action/tableUpload")
+    async def table_upload(file: UploadFile = File(...)) -> JSONResponse:
+        suffix = Path(file.filename or "").suffix.lower()
+        if suffix not in {".csv", ".xlsx", ".xlsm"}:
+            return error_response("当前仅支持上传 CSV 和 Excel（.xlsx / .xlsm）文件。")
+        ensure_dir(TABLE_UPLOAD_DIR)
+        ensure_dir(TABLE_RUNTIME_DIR)
+        task_id = uuid.uuid4().hex[:12]
+        safe_name = Path(file.filename or f"table_{task_id}{suffix}").name
+        stored_path = TABLE_UPLOAD_DIR / f"{task_id}_{safe_name}"
+        content = await file.read()
+        stored_path.write_bytes(content)
+        try:
+            analysis = analyze_table_file(stored_path)
+        except Exception as exc:
+            stored_path.unlink(missing_ok=True)
+            return error_response(str(exc))
+
+        preview_path = TABLE_RUNTIME_DIR / f"{task_id}.json"
+        task = {
+            "id": task_id,
+            "fileName": safe_name,
+            "fileType": analysis["fileType"],
+            "size": len(content),
+            "uploadedAt": now_text(),
+            "storedPath": str(stored_path),
+            "previewPath": str(preview_path),
+            "sheetName": analysis["sheetName"],
+            "worksheetNames": analysis["worksheetNames"],
+            "encoding": analysis["encoding"],
+            "delimiter": analysis["delimiter"],
+            "headers": analysis["headers"],
+            "columnCount": analysis["columnCount"],
+            "rowCount": analysis["rowCount"],
+            "missingCellCount": analysis["missingCellCount"],
+            "previewRows": analysis["previewRows"],
+            "status": "completed",
+            "summary": f"已完成 {safe_name} 的表格解析，共 {analysis['rowCount']} 行、{analysis['columnCount']} 列。",
+        }
+        write_json_file(preview_path, task)
+        append_table_task_record(task)
+        state = load_node_state()
+        state["latestTableTask"] = {
+            "id": task["id"],
+            "fileName": task["fileName"],
+            "fileType": task["fileType"],
+            "uploadedAt": task["uploadedAt"],
+            "rowCount": task["rowCount"],
+            "columnCount": task["columnCount"],
+            "summary": task["summary"],
+        }
+        save_node_state(state)
+        append_trace_record("表格处理", task["summary"], "完成")
+        log_line("info", f"table uploaded and parsed: {safe_name}")
+        return success_response({"task": task, "summary": task["summary"]})
 
     @app.post("/action/upgradePackage")
     async def upgrade_package(file: UploadFile = File(...)) -> JSONResponse:
@@ -1143,6 +1373,10 @@ def create_app() -> FastAPI:
     def upgrade_snapshot() -> JSONResponse:
         return success_response(build_upgrade_snapshot())
 
+    @app.get("/action/tableSnapshot")
+    def table_snapshot() -> JSONResponse:
+        return success_response(build_table_snapshot())
+
     @app.get("/action/maintenanceAction")
     def maintenance_action(action: str = Query(...), packageId: str | None = Query(default=None)) -> JSONResponse:
         if action == "local-upgrade":
@@ -1159,16 +1393,16 @@ def create_app() -> FastAPI:
             try:
                 profile = load_profile()
                 stopped_count, stop_message = stop_matching_processes(profile)
-                start_message = start_lung_software(profile)
-                summary = "已执行肺功能软件重启。"
+                start_message = start_edge_software(profile)
+                summary = "已执行边缘计算管理模块重启。"
                 output = f"{stop_message}\n{start_message}"
-                task = append_upgrade_task_record("local", action, profile.get("appName", "肺功能软件"), "completed", summary, output)
+                task = append_upgrade_task_record("local", action, profile.get("appName", "边缘计算管理模块"), "completed", summary, output)
                 append_trace_record("维护动作", summary, "完成")
                 return success_response({"action": action, "status": "completed", "summary": summary, "output": output, "task": task, "stoppedCount": stopped_count})
             except Exception as exc:
-                task = append_upgrade_task_record("local", action, "肺功能软件", "failed", "肺功能软件重启失败。", str(exc))
-                append_trace_record("维护动作", "肺功能软件重启失败。", "失败")
-                return error_response(str(exc), status_code=500, datas={"action": action, "status": "failed", "summary": "肺功能软件重启失败。", "output": str(exc), "task": task})
+                task = append_upgrade_task_record("local", action, "边缘计算管理模块", "failed", "边缘计算管理模块重启失败。", str(exc))
+                append_trace_record("维护动作", "边缘计算管理模块重启失败。", "失败")
+                return error_response(str(exc), status_code=500, datas={"action": action, "status": "failed", "summary": "边缘计算管理模块重启失败。", "output": str(exc), "task": task})
 
         if action == "collect-logs":
             summary, bundle_path = create_log_bundle()
@@ -1195,7 +1429,7 @@ def create_app() -> FastAPI:
         if action == "record-baseline":
             version = current_software_version(load_profile())
             state = update_node_state_checkpoint(configBaselineAt=now_text(), configBaselineVersion=version)
-            summary = "已记录当前肺功能软件配置基线。"
+            summary = "已记录当前边缘计算管理模块配置基线。"
             append_trace_record("配置基线", summary, "完成")
             return success_response({"action": action, "status": "completed", "summary": summary, "output": f"{state['configBaselineAt']} / {version}", "task": None})
 
@@ -1216,7 +1450,7 @@ def create_app() -> FastAPI:
 
 
 def ensure_environment() -> None:
-    for path in (DATA_DIR, LOG_DIR, RUNTIME_DIR, UPLOAD_DIR, BACKUP_DIR, BUNDLE_DIR):
+    for path in (DATA_DIR, LOG_DIR, RUNTIME_DIR, UPLOAD_DIR, BACKUP_DIR, BUNDLE_DIR, TABLE_UPLOAD_DIR, TABLE_RUNTIME_DIR):
         ensure_dir(path)
     setup_logging()
 
@@ -1224,21 +1458,23 @@ def ensure_environment() -> None:
         save_node_state(default_node_state())
     if not TRACE_RECORD_FILE.exists():
         save_trace_records([])
-        append_trace_record("部署记录", "初始化 Windows 版肺功能软件运维子系统。", "完成")
+        append_trace_record("部署记录", "初始化边缘计算管理模块运维系统。", "完成")
     if not UPGRADE_TASK_FILE.exists():
         save_upgrade_tasks([])
-    if not LUNG_APP_PROFILE_FILE.exists():
+    if not TABLE_TASK_FILE.exists():
+        save_table_tasks([])
+    if not EDGE_APP_PROFILE_FILE.exists():
         save_profile(DEFAULT_PROFILE)
 
     seed_text_file(
         MAINTENANCE_LOG_FILE,
         "2026-04-04 10:00:12 [INFO] edge-maintain-win service started on local windows host\n"
-        "2026-04-04 10:06:21 [WARN] waiting for lung software process to be detected\n",
+        "2026-04-04 10:06:21 [WARN] waiting for edge computing management module process to be detected\n",
     )
     seed_text_file(
-        LUNG_RUNTIME_SAMPLE_LOG,
-        "2026-04-04 10:15:12 [INFO] lung function service bootstrap finished\n"
-        "2026-04-04 10:18:36 [WARN] spirometer device is waiting for calibration command\n",
+        EDGE_RUNTIME_SAMPLE_LOG,
+        "2026-04-04 10:15:12 [INFO] edge computing management module service bootstrap finished\n"
+        "2026-04-04 10:18:36 [WARN] device is waiting for calibration command\n",
     )
 
     profile = load_profile()

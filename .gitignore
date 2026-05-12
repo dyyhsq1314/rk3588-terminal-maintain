@@ -14,3 +14,10 @@ playwright-tests/test-results/
 data/node_state.json
 data/trace_records.json
 data/upgrade_tasks.json
+data/table_tasks.json
+
+scripts/node_modules/
+scripts/package.json
+scripts/package-lock.json
+scripts/gen-docx.js
+.claude/

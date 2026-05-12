@@ -2,7 +2,7 @@ $ErrorActionPreference = "Stop"
 
 $projectRoot = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $apiBase = "http://127.0.0.1:8081/action"
-$profileFile = Join-Path $projectRoot "data\lung_app_profile.json"
+$profileFile = Join-Path $projectRoot "data\edge_app_profile.json"
 $backupProfile = Get-Content -Path $profileFile -Raw -ErrorAction SilentlyContinue
 
 function Invoke-EdgeMaintainJson([string]$Uri, [string]$Method = "Get", $Form = $null) {
@@ -24,8 +24,8 @@ try {
     $installDir = Join-Path $testRoot "install-app"
     $packageV2 = Join-Path $testRoot "package-v2"
     $packageV3 = Join-Path $testRoot "package-v3"
-    $zipV2 = Join-Path $testRoot "lung-upgrade-v2.zip"
-    $zipV3 = Join-Path $testRoot "lung-upgrade-v3.zip"
+    $zipV2 = Join-Path $testRoot "edge-upgrade-v2.zip"
+    $zipV3 = Join-Path $testRoot "edge-upgrade-v3.zip"
     $versionFile = Join-Path $installDir "version.txt"
     $runtimeLog = Join-Path $installDir "runtime.log"
     $restartMarker = Join-Path $installDir "restart-marker.txt"
@@ -47,7 +47,7 @@ try {
     $startupCommand = ('cmd /c echo restarted>"{0}"' -f $restartMarker)
     $inferenceCommand = ('cmd /c type "{0}"' -f $versionFile)
     $params = [ordered]@{}
-    $params["appName"] = "LungFunctionApp"
+    $params["appName"] = "EdgeFunctionApp"
     $params["processPattern"] = "lung|pulmonary|spiro|respir"
     $params["executablePath"] = ""
     $params["installDir"] = $installDir
@@ -63,7 +63,7 @@ try {
     $query = ($params.GetEnumerator() | ForEach-Object {
         "{0}={1}" -f [uri]::EscapeDataString([string]$_.Key), [uri]::EscapeDataString([string]$_.Value)
     }) -join "&"
-    Invoke-EdgeMaintainJson -Uri "$apiBase/lungAppProfile?$query" | Out-Null
+    Invoke-EdgeMaintainJson -Uri "$apiBase/edgeAppProfile?$query" | Out-Null
 
     Invoke-EdgeMaintainJson -Method "Post" -Uri "$apiBase/upgradePackage" -Form @{ file = Get-Item $zipV2 } | Out-Null
     $successResult = Invoke-EdgeMaintainJson -Uri "$apiBase/maintenanceAction?action=local-upgrade"
@@ -84,7 +84,7 @@ try {
             "{0}={1}" -f [uri]::EscapeDataString([string]$_.Key), [uri]::EscapeDataString([string]$_.Value)
         }
     }) -join "&"
-    Invoke-EdgeMaintainJson -Uri "$apiBase/lungAppProfile?$queryFail" | Out-Null
+    Invoke-EdgeMaintainJson -Uri "$apiBase/edgeAppProfile?$queryFail" | Out-Null
 
     Invoke-EdgeMaintainJson -Method "Post" -Uri "$apiBase/upgradePackage" -Form @{ file = Get-Item $zipV3 } | Out-Null
     $failedMessage = ""

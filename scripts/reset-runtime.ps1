@@ -8,12 +8,14 @@ $targets = @(
     (Join-Path $projectRoot "data\node_state.json"),
     (Join-Path $projectRoot "data\trace_records.json"),
     (Join-Path $projectRoot "data\upgrade_tasks.json"),
-    (Join-Path $projectRoot "data\lung_app_profile.json"),
+    (Join-Path $projectRoot "data\table_tasks.json"),
+    (Join-Path $projectRoot "data\edge_app_profile.json"),
     (Join-Path $projectRoot "logs\edge-maintain-win.log"),
-    (Join-Path $projectRoot "logs\lung-function-service.log"),
+    (Join-Path $projectRoot "logs\edge-function-service.log"),
     (Join-Path $projectRoot "logs\uvicorn-console.log"),
     (Join-Path $projectRoot "logs\uvicorn-error.log"),
-    (Join-Path $projectRoot "runtime\upgrade-smoke")
+    (Join-Path $projectRoot "runtime\upgrade-smoke"),
+    (Join-Path $projectRoot "runtime\tables")
 )
 
 foreach ($target in $targets) {

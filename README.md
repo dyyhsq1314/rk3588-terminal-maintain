@@ -1,6 +1,6 @@
 # edge_maintain_win_prj
 
-这是面向原肺功能软件的 Windows 版配套运维子系统。当前版本只管理 Windows 本机上的一个肺功能软件实例，重点覆盖运行节点、日志诊断、ZIP 本地升级和运行追溯四个模块。
+这是面向原边缘计算管理模块的 边缘计算管理模块运维系统。当前版本只管理 Windows 本机上的一个边缘计算管理模块实例，重点覆盖运行节点、日志诊断、ZIP 本地升级和运行追溯四个模块。
 
 ## 启动方式
 
@@ -28,11 +28,11 @@
 ## 主要目录
 
 - `app/`
-  Windows 后端服务，负责节点信息采集、日志读取、ZIP 升级、追溯落盘和 `/action/...` 接口。
+  后端服务，负责节点信息采集、日志读取、ZIP 升级、追溯落盘和 `/action/...` 接口。
 - `web/`
-  前端页面，复用原四模块结构并改为 Windows 本机维护语义。
+  前端页面，复用原四模块结构并改为 本机维护语义。
 - `data/`
-  本地 JSON 文件，保存节点状态、追溯记录、升级任务和肺功能软件接入配置。
+  本地 JSON 文件，保存节点状态、追溯记录、升级任务和边缘计算管理模块接入配置。
 - `logs/`
   运维日志、示例运行日志和日志归档 ZIP 输出目录。
 - `uploads/`
@@ -50,21 +50,24 @@
 - `GET /action/nodeSnapshot`
 - `GET /action/nodeHeartbeat`
 - `GET /action/nodeServices`
-- `GET /action/lungAppSnapshot`
-- `GET /action/lungAppProfile`
-- `GET /action/lungAppAutoDetect`
+- `GET /action/edgeAppSnapshot`
+- `GET /action/edgeAppProfile`
+- `GET /action/edgeAppAutoDetect`
 - `GET /action/logSnapshot`
 - `GET /action/upgradeSnapshot`
+- `GET /action/tableSnapshot`
 - `GET /action/traceSnapshot`
 - `GET /action/maintenanceAction`
 - `POST /action/upgradePackage`
+- `POST /action/tableUpload`
 
 ## 当前支持的功能
 
-- Windows 本机运行节点监测
-- 肺功能软件本体接入配置与自动识别
+- 本机运行节点监测
+- 边缘计算管理模块本体接入配置与自动识别
 - 软件日志诊断与异常摘要
 - ZIP 本地升级
+- CSV / Excel 表格上传处理与预览摘要
 - 升级后自动推理测试 / 手动推理测试
 - 软件重启
 - 日志打包

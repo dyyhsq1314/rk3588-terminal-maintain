@@ -1,5 +1,5 @@
 window.EDGE_MAINTAIN_CONFIG = {
-  projectName: "肺功能软件 Windows 运维子系统",
+  projectName: "边缘计算管理模块运维系统",
   projectCode: "edge_maintain_win_prj",
   apiBase: "/action",
   defaultAccounts: [

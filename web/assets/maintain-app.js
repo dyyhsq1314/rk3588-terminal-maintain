@@ -1,19 +1,20 @@
 (function () {
   const config = window.EDGE_MAINTAIN_CONFIG || {};
   const app = document.getElementById("app");
-  const views = ["overview", "node", "logs", "upgrade", "trace", "accounts"];
+  const views = ["overview", "tables", "node", "upgrade", "logs", "trace", "accounts"];
   const state = {
     activeView: getViewFromHash(),
     summary: null,
     snapshot: null,
     services: null,
-    lungApp: null,
+    edgeApp: null,
     logs: null,
     upgrade: null,
+    tables: null,
     trace: null,
     actionMessage: "",
-    lungProfileMessage: "",
-    lungDetection: null,
+    edgeProfileMessage: "",
+    edgeDetection: null,
     lastActionOutput: "",
     showRecentLogs: false,
     showTraceTimeline: false,
@@ -61,12 +62,13 @@
 
   function viewMeta(view) {
     const meta = {
-      overview: ["肺功能软件运维总览", "这里只看肺功能软件的整体运行状态，不把日志、追溯和升级任务全部铺开。"],
-      node: ["肺功能软件运行节点", "聚焦肺功能软件所在 Windows 本机运行环境、网络接口和服务状态。"],
-      logs: ["肺功能软件日志诊断", "进入这个模块后才加载与肺功能软件相关的日志快照，最近日志默认折叠。"],
-      upgrade: ["肺功能软件升级维护", "集中处理肺功能软件的 ZIP 本地升级、软件重启和日志打包动作。"],
-      trace: ["肺功能软件运行追溯", "汇总肺功能软件的验证、基线、巡检和时间线留痕。"],
-      accounts: ["运维账号", "保留调试和演示肺功能软件运维系统需要的最小账号集。"]
+      overview: ["边缘计算管理模块运维总览", "这里只看边缘计算管理模块的整体运行状态，不把日志、追溯和升级任务全部铺开。"],
+      tables: ["表格处理", "支持上传 CSV 和 Excel 数据表，先完成字段检查、结构预览和处理结果回看。"],
+      node: ["边缘计算管理模块运行节点", "聚焦边缘计算管理模块所在 Windows 本机运行环境、网络接口和服务状态。"],
+      upgrade: ["边缘计算管理模块升级维护", "集中处理边缘计算管理模块的 ZIP 本地升级、软件重启、日志打包和推理测试。"],
+      logs: ["边缘计算管理模块日志诊断", "进入这个模块后才加载与边缘计算管理模块相关的日志快照，最近日志默认折叠。"],
+      trace: ["边缘计算管理模块运行追溯", "汇总边缘计算管理模块的验证、基线、巡检和时间线留痕。"],
+      accounts: ["运维账号", "保留调试和演示边缘计算管理模块运维系统需要的最小账号集。"]
     };
     return meta[view] || meta.overview;
   }
@@ -89,16 +91,17 @@
   async function ensureViewData(view, options = {}) {
     const force = Boolean(options.force);
     await loadBase(options);
-    if (view === "node" && (force || !state.services || !state.lungApp)) {
-      const [services, lungApp] = await Promise.all([
+    if (view === "node" && (force || !state.services || !state.edgeApp)) {
+      const [services, edgeApp] = await Promise.all([
         fetchJson("/nodeServices"),
-        fetchJson("/lungAppSnapshot")
+        fetchJson("/edgeAppSnapshot")
       ]);
       state.services = services;
-      state.lungApp = lungApp;
+      state.edgeApp = edgeApp;
     }
     if (view === "logs" && (force || !state.logs)) state.logs = await fetchJson("/logSnapshot");
     if (view === "upgrade" && (force || !state.upgrade)) state.upgrade = await fetchJson("/upgradeSnapshot");
+    if (view === "tables" && (force || !state.tables)) state.tables = await fetchJson("/tableSnapshot");
     if (view === "trace" && (force || !state.trace)) state.trace = await fetchJson("/traceSnapshot");
   }
 
@@ -115,19 +118,19 @@
   async function runMaintenanceAction(action, extraParams = {}) {
     const params = new URLSearchParams({ action, ...extraParams });
     const result = await fetchJson(`/maintenanceAction?${params.toString()}`);
-    state.actionMessage = result?.datas?.summary || "肺功能软件维护动作已执行";
+    state.actionMessage = result?.datas?.summary || "边缘计算管理模块维护动作已执行";
     state.lastActionOutput = result?.datas?.output || "";
     state.summary = null;
     state.snapshot = null;
     if (["local-upgrade", "collect-logs", "restart-software", "run-inference-test"].includes(action)) state.upgrade = null;
     if (action === "collect-logs") state.logs = null;
     if (["record-validation", "record-baseline", "record-patrol", "local-upgrade", "collect-logs", "restart-software", "run-inference-test"].includes(action)) state.trace = null;
-    if (["local-upgrade", "run-inference-test"].includes(action)) state.lungApp = null;
+    if (["local-upgrade", "run-inference-test"].includes(action)) state.edgeApp = null;
     await switchView(state.activeView, { force: true, keepMessage: true });
   }
 
-  function readLungProfileForm() {
-    const read = (name) => app.querySelector(`[data-lung-field="${name}"]`)?.value?.trim() || "";
+  function readEdgeProfileForm() {
+    const read = (name) => app.querySelector(`[data-edge-field="${name}"]`)?.value?.trim() || "";
     return {
       appName: read("appName"),
       processPattern: read("processPattern"),
@@ -135,26 +138,31 @@
       installDir: read("installDir"),
       versionFile: read("versionFile"),
       startupCommand: read("startupCommand"),
+      inferenceCommand: read("inferenceCommand"),
+      inferenceWorkDir: read("inferenceWorkDir"),
+      inferenceExpectPattern: read("inferenceExpectPattern"),
+      inferenceTimeoutSec: read("inferenceTimeoutSec"),
+      autoInferenceAfterUpgrade: app.querySelector('[data-edge-field="autoInferenceAfterUpgrade"]')?.value || "false",
       notes: read("notes"),
-      logPaths: app.querySelector('[data-lung-field="logPaths"]')?.value || ""
+      logPaths: app.querySelector('[data-edge-field="logPaths"]')?.value || ""
     };
   }
 
-  async function saveLungProfile() {
-    const payload = readLungProfileForm();
+  async function saveEdgeProfile() {
+    const payload = readEdgeProfileForm();
     const params = new URLSearchParams(payload);
-    const result = await fetchJson(`/lungAppProfile?${params.toString()}`);
-    state.lungApp = result;
-    state.lungDetection = null;
-    state.lungProfileMessage = result?.datas?.summary || "肺功能软件配置已保存";
+    const result = await fetchJson(`/edgeAppProfile?${params.toString()}`);
+    state.edgeApp = result;
+    state.edgeDetection = null;
+    state.edgeProfileMessage = result?.datas?.summary || "边缘计算管理模块配置已保存";
     render();
   }
 
-  async function autoDetectLungProfile() {
-    const result = await fetchJson("/lungAppAutoDetect");
-    state.lungApp = result;
-    state.lungDetection = result?.datas?.detection || null;
-    state.lungProfileMessage = result?.datas?.summary || "已完成自动识别";
+  async function autoDetectEdgeProfile() {
+    const result = await fetchJson("/edgeAppAutoDetect");
+    state.edgeApp = result;
+    state.edgeDetection = result?.datas?.detection || null;
+    state.edgeProfileMessage = result?.datas?.summary || "已完成自动识别";
     render();
   }
 
@@ -179,10 +187,37 @@
     });
   }
 
+  async function uploadTableFile(file) {
+    const formData = new FormData();
+    formData.append("file", file);
+    const response = await fetch(`${config.apiBase}/tableUpload`, {
+      method: "POST",
+      body: formData
+    });
+    if (!response.ok) {
+      let message = `HTTP ${response.status}`;
+      try {
+        const errorBody = await response.json();
+        message = errorBody?.resp_msg || message;
+      } catch (error) {
+      }
+      throw new Error(message);
+    }
+    return response.json();
+  }
+
+  async function uploadAndProcessTable(file) {
+    const uploadResult = await uploadTableFile(file);
+    state.actionMessage = uploadResult?.datas?.summary || "表格已上传并处理";
+    state.tables = null;
+    await switchView("tables", { force: true, keepMessage: true });
+  }
+
   function getNavItems(modules) {
     const map = Object.fromEntries((modules || []).map((item) => [item.key, item]));
     return [
-      { key: "overview", label: "软件总览", hint: "肺功能软件整体状态与模块进度", status: "ready" },
+      { key: "overview", label: "软件总览", hint: "边缘计算管理模块整体状态与模块进度", status: "ready" },
+      { key: "tables", label: "表格处理", hint: "CSV、Excel 数据导入", status: map.table?.status || "unknown" },
       { key: "node", label: "运行节点", hint: "节点状态、接口、服务", status: map.node?.status || "unknown" },
       { key: "logs", label: "软件日志", hint: "日志源、异常与快照", status: map.log?.status || "unknown" },
       { key: "upgrade", label: "软件升级", hint: "ZIP、本地重启和日志打包", status: map.upgrade?.status || "unknown" },
@@ -240,17 +275,17 @@
     return `<div class="table-wrap"><table class="data-table"><thead><tr><th>服务</th><th>状态</th><th>来源</th><th>实例数</th><th>说明</th></tr></thead><tbody>${services.map((item) => `<tr><td><strong>${escapeHtml(item.label)}</strong><div class="subtle">${escapeHtml(item.name)}</div></td><td><span class="status ${statusClass(item.status)}">${escapeHtml(item.status)}</span></td><td>${escapeHtml(item.source)}</td><td>${escapeHtml(item.count)}</td><td>${escapeHtml(item.detail)}</td></tr>`).join("")}</tbody></table></div>`;
   }
 
-  function renderLungAppCard(response) {
+  function renderEdgeAppCard(response) {
     const data = response?.datas || {};
     const profile = data.profile || {};
     const runtime = data.runtime || {};
     const processes = data.processes || [];
     const logs = data.logs || [];
-    const detection = state.lungDetection || data.detection || {};
+    const detection = state.edgeDetection || data.detection || {};
     const processCandidates = detection.processCandidates || [];
     const logCandidates = detection.logCandidates || [];
     const versionCandidates = detection.versionCandidates || [];
-    return `<section class="panel section-gap"><div class="section-head"><div><h2>肺功能软件本体监控</h2><p>程序启动时会先自动尝试识别肺功能软件的候选进程、可执行文件、安装目录、版本文件和日志路径；这里也支持你在前端手动修正，并配置升级后的推理测试。</p></div><span class="status ${statusClass(runtime.status)}">${escapeHtml(runtime.status || "unknown")}</span></div><div class="mini-grid mini-grid-overview">${miniCards([{ label: "软件名称", value: profile.appName || "肺功能软件", hint: "可在配置文件中修改" }, { label: "实例数", value: runtime.instanceCount ?? 0, hint: `可用日志 ${runtime.availableLogCount ?? 0} 个` }, { label: "当前版本", value: runtime.version || "-", hint: runtime.versionSource || "-" }, { label: "监控时间", value: runtime.monitoredAt || "-", hint: profile.processPattern || "-" }, { label: "推理测试状态", value: runtime.inferenceStatus || "waiting", hint: runtime.lastInferenceAt || "-" }, { label: "推理测试摘要", value: runtime.lastInferenceSummary || "-", hint: "升级后验证 / 手动测试" }])}</div><div class="detail-grid section-gap-sm"><article class="detail-card"><div class="detail-title">软件接入配置</div><div class="config-form"><label class="form-field"><span>软件名称</span><input data-lung-field="appName" value="${escapeHtml(profile.appName || "")}"></label><label class="form-field"><span>进程匹配</span><input data-lung-field="processPattern" value="${escapeHtml(profile.processPattern || "")}"></label><label class="form-field"><span>可执行路径</span><input data-lung-field="executablePath" value="${escapeHtml(profile.executablePath || "")}"></label><label class="form-field"><span>安装目录</span><input data-lung-field="installDir" value="${escapeHtml(profile.installDir || "")}"></label><label class="form-field"><span>版本文件</span><input data-lung-field="versionFile" value="${escapeHtml(profile.versionFile || "")}"></label><label class="form-field"><span>启动命令</span><input data-lung-field="startupCommand" value="${escapeHtml(profile.startupCommand || "")}"></label><label class="form-field"><span>推理测试命令</span><input data-lung-field="inferenceCommand" value="${escapeHtml(profile.inferenceCommand || "")}" placeholder="如：python infer.py --input demo.dat"></label><label class="form-field"><span>推理工作目录</span><input data-lung-field="inferenceWorkDir" value="${escapeHtml(profile.inferenceWorkDir || "")}"></label><label class="form-field"><span>结果匹配关键字</span><input data-lung-field="inferenceExpectPattern" value="${escapeHtml(profile.inferenceExpectPattern || "")}" placeholder="如：PASS 或 score=0.98"></label><label class="form-field"><span>推理超时(秒)</span><input data-lung-field="inferenceTimeoutSec" value="${escapeHtml(profile.inferenceTimeoutSec || 60)}"></label><label class="form-field"><span>升级后自动执行</span><select data-lung-field="autoInferenceAfterUpgrade"><option value="true" ${profile.autoInferenceAfterUpgrade ? "selected" : ""}>开启</option><option value="false" ${profile.autoInferenceAfterUpgrade ? "" : "selected"}>关闭</option></select></label><label class="form-field form-field-wide"><span>日志路径</span><textarea data-lung-field="logPaths">${escapeHtml((profile.logPaths || []).join("\n"))}</textarea></label><label class="form-field form-field-wide"><span>说明</span><textarea data-lung-field="notes">${escapeHtml(profile.notes || "")}</textarea></label></div><div class="form-actions"><button class="action-btn primary" data-lung-action="save">保存配置</button><button class="action-btn" data-lung-action="autodetect">重新自动识别</button></div>${state.lungProfileMessage ? `<div class="inline-message">${escapeHtml(state.lungProfileMessage)}</div>` : ""}</article><article class="detail-card"><div class="detail-title">软件进程快照</div>${processes.length ? `<div class="process-list">${processes.map((item) => `<div class="process-item">${escapeHtml(item.summary)}</div>`).join("")}</div>` : `<div class="empty-state">当前没有匹配到肺功能软件进程，后续可把真实进程名写入配置文件或点“重新自动识别”。</div>`}</article></div><div class="source-grid section-gap-sm">${logs.map((item) => `<article class="source-card"><div class="module-meta"><h3>${escapeHtml(item.path)}</h3><span class="status ${statusClass(item.status)}">${escapeHtml(item.status)}</span></div><p>${escapeHtml(item.preview || "-")}</p></article>`).join("") || `<div class="empty-state">当前没有日志路径配置</div>`}</div>${detection.summary ? `<section class="panel section-gap-sm auto-detect-panel"><div class="section-head"><div><h2>自动识别结果</h2><p>${escapeHtml(detection.summary)}</p></div></div><div class="detail-grid"><article class="detail-card"><div class="detail-title">候选进程</div>${processCandidates.length ? `<div class="process-list">${processCandidates.map((item) => `<div class="process-item">${escapeHtml(item.summary)}</div>`).join("")}</div>` : `<div class="empty-state">没有找到明显的肺功能软件候选进程</div>`}</article><article class="detail-card"><div class="detail-title">候选版本与日志</div><div class="process-list">${versionCandidates.map((item) => `<div class="process-item">${escapeHtml(item.summary)}</div>`).join("") || `<div class="empty-state">没有找到版本文件候选</div>`}${logCandidates.map((item) => `<div class="process-item">${escapeHtml(item.summary)}</div>`).join("") || `<div class="empty-state">没有找到日志路径候选</div>`}</div></article></div></section>` : ""}</section>`;
+    return `<section class="panel section-gap"><div class="section-head"><div><h2>边缘计算管理模块本体监控</h2><p>程序启动时会先自动尝试识别边缘计算管理模块的候选进程、可执行文件、安装目录、版本文件和日志路径；这里也支持你在前端手动修正，并配置升级后的推理测试。</p></div><span class="status ${statusClass(runtime.status)}">${escapeHtml(runtime.status || "unknown")}</span></div><div class="mini-grid mini-grid-overview">${miniCards([{ label: "软件名称", value: profile.appName || "边缘计算管理模块", hint: "可在配置文件中修改" }, { label: "实例数", value: runtime.instanceCount ?? 0, hint: `可用日志 ${runtime.availableLogCount ?? 0} 个` }, { label: "当前版本", value: runtime.version || "-", hint: runtime.versionSource || "-" }, { label: "监控时间", value: runtime.monitoredAt || "-", hint: profile.processPattern || "-" }, { label: "推理测试状态", value: runtime.inferenceStatus || "waiting", hint: runtime.lastInferenceAt || "-" }, { label: "推理测试摘要", value: runtime.lastInferenceSummary || "-", hint: "升级后验证 / 手动测试" }])}</div><div class="detail-grid section-gap-sm"><article class="detail-card"><div class="detail-title">软件接入配置</div><div class="config-form"><label class="form-field"><span>软件名称</span><input data-edge-field="appName" value="${escapeHtml(profile.appName || "")}"></label><label class="form-field"><span>进程匹配</span><input data-edge-field="processPattern" value="${escapeHtml(profile.processPattern || "")}"></label><label class="form-field"><span>可执行路径</span><input data-edge-field="executablePath" value="${escapeHtml(profile.executablePath || "")}"></label><label class="form-field"><span>安装目录</span><input data-edge-field="installDir" value="${escapeHtml(profile.installDir || "")}"></label><label class="form-field"><span>版本文件</span><input data-edge-field="versionFile" value="${escapeHtml(profile.versionFile || "")}"></label><label class="form-field"><span>启动命令</span><input data-edge-field="startupCommand" value="${escapeHtml(profile.startupCommand || "")}"></label><label class="form-field"><span>推理测试命令</span><input data-edge-field="inferenceCommand" value="${escapeHtml(profile.inferenceCommand || "")}" placeholder="如：python infer.py --input demo.dat"></label><label class="form-field"><span>推理工作目录</span><input data-edge-field="inferenceWorkDir" value="${escapeHtml(profile.inferenceWorkDir || "")}"></label><label class="form-field"><span>结果匹配关键字</span><input data-edge-field="inferenceExpectPattern" value="${escapeHtml(profile.inferenceExpectPattern || "")}" placeholder="如：PASS 或 score=0.98"></label><label class="form-field"><span>推理超时(秒)</span><input data-edge-field="inferenceTimeoutSec" value="${escapeHtml(profile.inferenceTimeoutSec || 60)}"></label><label class="form-field"><span>升级后自动执行</span><select data-edge-field="autoInferenceAfterUpgrade"><option value="true" ${profile.autoInferenceAfterUpgrade ? "selected" : ""}>开启</option><option value="false" ${profile.autoInferenceAfterUpgrade ? "" : "selected"}>关闭</option></select></label><label class="form-field form-field-wide"><span>日志路径</span><textarea data-edge-field="logPaths">${escapeHtml((profile.logPaths || []).join("\n"))}</textarea></label><label class="form-field form-field-wide"><span>说明</span><textarea data-edge-field="notes">${escapeHtml(profile.notes || "")}</textarea></label></div><div class="form-actions"><button class="action-btn primary" data-edge-action="save">保存配置</button><button class="action-btn" data-edge-action="autodetect">重新自动识别</button></div>${state.edgeProfileMessage ? `<div class="inline-message">${escapeHtml(state.edgeProfileMessage)}</div>` : ""}</article><article class="detail-card"><div class="detail-title">软件进程快照</div>${processes.length ? `<div class="process-list">${processes.map((item) => `<div class="process-item">${escapeHtml(item.summary)}</div>`).join("")}</div>` : `<div class="empty-state">当前没有匹配到边缘计算管理模块进程，后续可把真实进程名写入配置文件或点“重新自动识别”。</div>`}</article></div><div class="source-grid section-gap-sm">${logs.map((item) => `<article class="source-card"><div class="module-meta"><h3>${escapeHtml(item.path)}</h3><span class="status ${statusClass(item.status)}">${escapeHtml(item.status)}</span></div><p>${escapeHtml(item.preview || "-")}</p></article>`).join("") || `<div class="empty-state">当前没有日志路径配置</div>`}</div>${detection.summary ? `<section class="panel section-gap-sm auto-detect-panel"><div class="section-head"><div><h2>自动识别结果</h2><p>${escapeHtml(detection.summary)}</p></div></div><div class="detail-grid"><article class="detail-card"><div class="detail-title">候选进程</div>${processCandidates.length ? `<div class="process-list">${processCandidates.map((item) => `<div class="process-item">${escapeHtml(item.summary)}</div>`).join("")}</div>` : `<div class="empty-state">没有找到明显的边缘计算管理模块候选进程</div>`}</article><article class="detail-card"><div class="detail-title">候选版本与日志</div><div class="process-list">${versionCandidates.map((item) => `<div class="process-item">${escapeHtml(item.summary)}</div>`).join("") || `<div class="empty-state">没有找到版本文件候选</div>`}${logCandidates.map((item) => `<div class="process-item">${escapeHtml(item.summary)}</div>`).join("") || `<div class="empty-state">没有找到日志路径候选</div>`}</div></article></div></section>` : ""}</section>`;
   }
 
   function renderLogSources(sources) {
@@ -313,54 +348,75 @@
   }
 
   function renderSidebar(navItems, node) {
-    return `<aside class="sidebar panel"><div class="sidebar-brand"><div class="eyebrow">${escapeHtml(config.projectCode || "edge_maintain_win_prj")}</div><h1>${escapeHtml(config.projectName || "肺功能软件 Windows 运维子系统")}</h1><p>围绕肺功能软件的运行、日志、升级和追溯做统一运维，当前版本专注于 Windows 本机软件维护。</p></div><div class="sidebar-node"><div class="sidebar-node-label">本机运行节点</div><strong>${escapeHtml(node.nodeId || "-")}</strong><span>${escapeHtml(node.hostname || "-")} · ${escapeHtml(node.ip || "-")}</span></div><nav class="nav-list">${navItems.map((item) => `<button class="nav-item ${item.key === state.activeView ? "nav-item-active" : ""}" data-view="${escapeHtml(item.key)}"><div class="nav-meta"><strong>${escapeHtml(item.label)}</strong><span class="status ${statusClass(item.status)}">${escapeHtml(item.status)}</span></div><span class="nav-hint">${escapeHtml(item.hint)}</span></button>`).join("")}</nav></aside>`;
+    return `<aside class="sidebar panel"><div class="sidebar-brand"><div class="eyebrow">${escapeHtml(config.projectCode || "edge_maintain_win_prj")}</div><h1>${escapeHtml(config.projectName || "边缘计算管理模块运维系统")}</h1><p>围绕边缘计算管理模块的运行、日志、升级和追溯做统一运维，当前版本专注于 Windows 本机软件维护。</p></div><div class="sidebar-node"><div class="sidebar-node-label">本机运行节点</div><strong>${escapeHtml(node.nodeId || "-")}</strong><span>${escapeHtml(node.hostname || "-")} · ${escapeHtml(node.ip || "-")}</span></div><nav class="nav-list">${navItems.map((item) => `<button class="nav-item ${item.key === state.activeView ? "nav-item-active" : ""}" data-view="${escapeHtml(item.key)}"><div class="nav-meta"><strong>${escapeHtml(item.label)}</strong><span class="status ${statusClass(item.status)}">${escapeHtml(item.status)}</span></div><span class="nav-hint">${escapeHtml(item.hint)}</span></button>`).join("")}</nav></aside>`;
   }
 
   function renderTopbar(node) {
     const meta = viewMeta(state.activeView);
-    return `<section class="panel topbar"><div class="topbar-main"><div><div class="eyebrow">当前模块</div><h2>${escapeHtml(meta[0])}</h2><p>${escapeHtml(meta[1])}</p></div><div class="topbar-actions"><button class="action-btn primary" data-action="refresh">刷新模块</button><button class="action-btn" data-action="heartbeat">写入心跳</button></div></div><div class="topbar-foot"><span class="status ${statusClass(node.healthStatus)}">${escapeHtml(node.healthStatus || "unknown")}</span><span class="action-tip">${escapeHtml(state.actionMessage || node.healthSummary || "准备就绪")}</span></div></section>`;
+    return `<section class="panel topbar"><div class="topbar-main"><div><div class="eyebrow">当前模块</div><h2>${escapeHtml(meta[0])}</h2><p>${escapeHtml(meta[1])}</p></div><div class="topbar-actions"><button class="action-btn primary" data-action="refresh">刷新模块</button><button class="action-btn" data-action="heartbeat">写入节点心跳</button></div></div><div class="topbar-foot"><span class="status ${statusClass(node.healthStatus)}">${escapeHtml(node.healthStatus || "unknown")}</span><span class="action-tip">${escapeHtml(state.actionMessage || node.healthSummary || "准备就绪")}</span></div></section>`;
   }
 
   function renderOverview(summary, snapshot) {
     const node = snapshot.node || {};
-    return `<section class="panel"><div class="section-head"><div><h2>软件总况</h2><p>这里只展示肺功能软件的整体运行状态和节点摘要，不展开大段日志和时间线。</p></div></div><div class="mini-grid mini-grid-overview">${miniCards([{ label: "节点编号", value: node.nodeId || "-", hint: "软件运行节点唯一标识", code: true }, { label: "软件版本", value: node.softwareVersion || "-", hint: "当前肺功能软件运行版本" }, { label: "心跳次数", value: node.heartbeatCount ?? 0, hint: `最近心跳 ${node.lastHeartbeatAt || "-"}` }, { label: "节点健康", value: node.healthStatus || "unknown", hint: node.healthSummary || "-" }])}</div></section><section class="panel section-gap"><div class="section-head"><div><h2>四个运维模块</h2><p>点击左侧导航进入对应模块，查看围绕肺功能软件的节点、日志、升级和追溯能力。</p></div></div><div class="module-grid">${renderModules(summary.modules || [])}</div></section>`;
+    return `<section class="panel"><div class="section-head"><div><h2>软件总况</h2><p>这里只展示边缘计算管理模块的整体运行状态和节点摘要，不展开大段日志和时间线。</p></div></div><div class="mini-grid mini-grid-overview">${miniCards([{ label: "节点编号", value: node.nodeId || "-", hint: "软件运行节点唯一标识", code: true }, { label: "软件版本", value: node.softwareVersion || "-", hint: "当前边缘计算管理模块运行版本" }, { label: "心跳次数", value: node.heartbeatCount ?? 0, hint: `最近心跳 ${node.lastHeartbeatAt || "-"}` }, { label: "节点健康", value: node.healthStatus || "unknown", hint: node.healthSummary || "-" }])}</div></section><section class="panel section-gap"><div class="section-head"><div><h2>四个运维模块</h2><p>点击左侧导航进入对应模块，查看围绕边缘计算管理模块的节点、日志、升级、表格处理和追溯能力。</p></div></div><div class="module-grid">${renderModules(summary.modules || [])}</div></section>`;
   }
 
-  function renderNodePage(snapshot, servicesResponse, lungAppResponse) {
+  function renderNodePage(snapshot, servicesResponse, edgeAppResponse) {
     const node = snapshot.node || {};
     const resources = snapshot.resources || {};
     const metrics = snapshot.metrics || [];
     const interfaces = snapshot.interfaces || [];
     const services = servicesResponse?.datas?.services || [];
-    return `<section class="panel"><div class="section-head"><div><h2>运行环境资源</h2><p>聚焦肺功能软件所在 Windows 本机运行环境的状态，便于确认软件运行环境是否稳定。</p></div></div><div class="metric-grid">${renderMetrics(metrics)}</div></section><section class="panel section-gap"><div class="detail-grid"><article class="detail-card"><div class="detail-title">运行节点档案</div><div class="detail-list"><div><span>系统版本</span><strong>${escapeHtml(node.distro || "-")}</strong></div><div><span>内核版本</span><strong>${escapeHtml(node.kernel || "-")}</strong></div><div><span>系统架构</span><strong>${escapeHtml(node.arch || "-")}</strong></div><div><span>CPU 型号</span><strong>${escapeHtml(node.cpuModel || "-")}</strong></div><div><span>CPU 核心</span><strong>${escapeHtml(node.cpuCores || "-")}</strong></div><div><span>软件版本</span><strong>${escapeHtml(node.softwareVersion || "-")}</strong></div></div></article><article class="detail-card"><div class="detail-title">资源摘要</div><div class="detail-list"><div><span>CPU 占用</span><strong>${formatPercent(resources.cpuUsage)}</strong></div><div><span>内存占用</span><strong>${formatPercent(resources.memoryUsage)}</strong></div><div><span>磁盘占用</span><strong>${formatPercent(resources.diskUsage)}</strong></div><div><span>内存用量</span><strong>${escapeHtml(Number(resources.memoryUsedMb || 0).toFixed(0))} / ${escapeHtml(Number(resources.memoryTotalMb || 0).toFixed(0))} MB</strong></div><div><span>磁盘用量</span><strong>${escapeHtml(Number(resources.diskUsedGb || 0).toFixed(1))} / ${escapeHtml(Number(resources.diskTotalGb || 0).toFixed(1))} GB</strong></div><div><span>系统负载</span><strong>${escapeHtml(resources.loadAverage || "-")}</strong></div></div></article></div></section><section class="panel section-gap"><div class="section-head"><div><h2>网络接口</h2><p>用于确认肺功能软件所在本机当前对外可访问的网卡与地址。</p></div></div>${renderInterfaces(interfaces)}</section><section class="panel section-gap"><div class="section-head"><div><h2>软件相关服务状态</h2><p>通过进程和文件系统两类来源展示 Windows 运维子系统关键组成状态。</p></div></div>${renderServices(services)}</section>${renderLungAppCard(lungAppResponse)}`;
+    return `<section class="panel"><div class="section-head"><div><h2>运行环境资源</h2><p>聚焦边缘计算管理模块所在 Windows 本机运行环境的状态，便于确认软件运行环境是否稳定。</p></div></div><div class="metric-grid">${renderMetrics(metrics)}</div></section><section class="panel section-gap"><div class="detail-grid"><article class="detail-card"><div class="detail-title">运行节点档案</div><div class="detail-list"><div><span>系统版本</span><strong>${escapeHtml(node.distro || "-")}</strong></div><div><span>内核版本</span><strong>${escapeHtml(node.kernel || "-")}</strong></div><div><span>系统架构</span><strong>${escapeHtml(node.arch || "-")}</strong></div><div><span>CPU 型号</span><strong>${escapeHtml(node.cpuModel || "-")}</strong></div><div><span>CPU 核心</span><strong>${escapeHtml(node.cpuCores || "-")}</strong></div><div><span>软件版本</span><strong>${escapeHtml(node.softwareVersion || "-")}</strong></div></div></article><article class="detail-card"><div class="detail-title">资源摘要</div><div class="detail-list"><div><span>CPU 占用</span><strong>${formatPercent(resources.cpuUsage)}</strong></div><div><span>内存占用</span><strong>${formatPercent(resources.memoryUsage)}</strong></div><div><span>磁盘占用</span><strong>${formatPercent(resources.diskUsage)}</strong></div><div><span>内存用量</span><strong>${escapeHtml(Number(resources.memoryUsedMb || 0).toFixed(0))} / ${escapeHtml(Number(resources.memoryTotalMb || 0).toFixed(0))} MB</strong></div><div><span>磁盘用量</span><strong>${escapeHtml(Number(resources.diskUsedGb || 0).toFixed(1))} / ${escapeHtml(Number(resources.diskTotalGb || 0).toFixed(1))} GB</strong></div><div><span>系统负载</span><strong>${escapeHtml(resources.loadAverage || "-")}</strong></div></div></article></div></section><section class="panel section-gap"><div class="section-head"><div><h2>网络接口</h2><p>用于确认边缘计算管理模块所在本机当前对外可访问的网卡与地址。</p></div></div>${renderInterfaces(interfaces)}</section><section class="panel section-gap"><div class="section-head"><div><h2>软件相关服务状态</h2><p>通过进程和文件系统两类来源展示 边缘计算管理模块运维系统关键组成状态。</p></div></div>${renderServices(services)}</section>${renderEdgeAppCard(edgeAppResponse)}`;
   }
 
   function renderLogsPage(logData) {
     const summary = logData.summary || {};
-    return `<section class="panel"><div class="section-head"><div><h2>软件日志概况</h2><p>只在进入日志模块时读取与肺功能软件相关的日志快照，避免日志内容默认占满主界面。</p></div><span class="status ${statusClass(summary.health)}">${escapeHtml(summary.health || "unknown")}</span></div><div class="mini-grid mini-grid-logs">${miniCards([{ label: "日志源", value: summary.sourceCount, hint: "已纳入快照的来源数量" }, { label: "异常条目", value: summary.issueCount, hint: "warning / error / critical" }, { label: "错误条目", value: summary.errorCount, hint: "error 等级" }, { label: "告警条目", value: summary.warningCount, hint: "warning 等级" }])}</div></section><section class="panel section-gap"><div class="section-head"><div><h2>日志源状态</h2><p>确认肺功能软件日志和本地维护日志是否已纳入采集。</p></div></div><div class="source-grid">${renderLogSources(logData.sources || [])}</div></section><section class="panel section-gap"><div class="section-head"><div><h2>异常摘要</h2><p>优先展示 warning、error、critical 条目，最近软件日志默认收起。</p></div><button class="action-btn" data-toggle="logs">${state.showRecentLogs ? "收起最近日志" : "展开最近日志"}</button></div><div class="issue-list">${renderIssues(logData.issues || [])}</div>${state.showRecentLogs ? `<div class="section-gap-sm">${renderRecentLogs(logData.recent || [])}</div>` : `<div class="empty-state section-gap-sm">最近日志已折叠，点击右上角按钮再展开查看。</div>`}</section>`;
+    return `<section class="panel"><div class="section-head"><div><h2>软件日志概况</h2><p>只在进入日志模块时读取与边缘计算管理模块相关的日志快照，避免日志内容默认占满主界面。</p></div><span class="status ${statusClass(summary.health)}">${escapeHtml(summary.health || "unknown")}</span></div><div class="mini-grid mini-grid-logs">${miniCards([{ label: "日志源", value: summary.sourceCount, hint: "已纳入快照的来源数量" }, { label: "异常条目", value: summary.issueCount, hint: "warning / error / critical" }, { label: "错误条目", value: summary.errorCount, hint: "error 等级" }, { label: "告警条目", value: summary.warningCount, hint: "warning 等级" }])}</div></section><section class="panel section-gap"><div class="section-head"><div><h2>日志源状态</h2><p>确认边缘计算管理模块日志和本地维护日志是否已纳入采集。</p></div></div><div class="source-grid">${renderLogSources(logData.sources || [])}</div></section><section class="panel section-gap"><div class="section-head"><div><h2>异常摘要</h2><p>优先展示 warning、error、critical 条目，最近软件日志默认收起。</p></div><button class="action-btn" data-toggle="logs">${state.showRecentLogs ? "收起最近日志" : "展开最近日志"}</button></div><div class="issue-list">${renderIssues(logData.issues || [])}</div>${state.showRecentLogs ? `<div class="section-gap-sm">${renderRecentLogs(logData.recent || [])}</div>` : `<div class="empty-state section-gap-sm">最近日志已折叠，点击右上角按钮再展开查看。</div>`}</section>`;
   }
 
   function renderUpgradePage(upgradeData) {
     const summary = upgradeData.summary || {};
     const latestPackage = upgradeData.latestPackage;
     const latestInference = upgradeData.latestInference || {};
-    return `<section class="panel"><div class="section-head"><div><h2>软件升级任务概况</h2><p>把肺功能软件的 ZIP 本地升级、软件重启、日志打包和推理测试放在同一工作台里，支持升级后自动验证。</p></div><span class="status ${statusClass(summary.health)}">${escapeHtml(summary.health || "unknown")}</span></div><div class="mini-grid mini-grid-logs">${miniCards([{ label: "任务总数", value: summary.totalCount, hint: "累计软件升级和维护任务" }, { label: "完成任务", value: summary.completedCount, hint: "completed" }, { label: "告警任务", value: summary.warningCount ?? 0, hint: "warning" }, { label: "失败任务", value: summary.failedCount, hint: "failed" }])}</div><div class="action-grid"><button class="action-btn primary" data-upgrade-trigger="upload">上传升级包并执行</button><button class="action-btn" data-maint-action="run-inference-test">执行推理测试</button><button class="action-btn" data-maint-action="restart-software">重启软件</button><button class="action-btn" data-maint-action="collect-logs">打包日志</button></div><input type="file" data-upgrade-file accept=".zip,application/zip" hidden>${latestPackage ? `<div class="inline-message section-gap-sm">最近上传：${escapeHtml(latestPackage.fileName || "-")} · ${escapeHtml(latestPackage.uploadedAt || "-")} · ${escapeHtml(formatFileSize(latestPackage.size))}</div>` : `<div class="empty-state section-gap-sm">当前还没有上传本地 ZIP 升级包。</div>`}${latestInference.summary ? `<div class="inline-message section-gap-sm">最近推理测试：${escapeHtml(latestInference.time || "-")} · ${escapeHtml(latestInference.status || "waiting")} · ${escapeHtml(latestInference.summary || "-")}</div>` : ""}</section><section class="panel section-gap"><div class="section-head"><div><h2>升级通道</h2><p>查看肺功能软件本地升级、重启、日志打包和推理测试通道的就绪状态。</p></div></div><div class="channel-grid">${renderUpgradeChannels(upgradeData.channels || [])}</div></section><section class="panel section-gap"><div class="section-head"><div><h2>最近任务</h2><p>这里只展示肺功能软件升级和维护任务，不再和其他模块的记录混排。</p></div></div><div class="task-list">${renderUpgradeTasks(upgradeData.tasks || [])}</div>${state.lastActionOutput ? `<div class="log-box">${escapeHtml(state.lastActionOutput)}</div>` : ""}</section>`;
+    return `<section class="panel"><div class="section-head"><div><h2>软件升级任务概况</h2><p>把边缘计算管理模块的 ZIP 本地升级、软件重启、日志打包和推理测试放在同一工作台里，支持升级后自动验证。</p></div><span class="status ${statusClass(summary.health)}">${escapeHtml(summary.health || "unknown")}</span></div><div class="mini-grid mini-grid-logs">${miniCards([{ label: "任务总数", value: summary.totalCount, hint: "累计软件升级和维护任务" }, { label: "完成任务", value: summary.completedCount, hint: "completed" }, { label: "告警任务", value: summary.warningCount ?? 0, hint: "warning" }, { label: "失败任务", value: summary.failedCount, hint: "failed" }])}</div><div class="action-grid"><button class="action-btn primary" data-upgrade-trigger="upload">上传升级包并执行</button><button class="action-btn" data-maint-action="run-inference-test">执行推理测试</button><button class="action-btn" data-maint-action="restart-software">重启软件</button><button class="action-btn" data-maint-action="collect-logs">打包日志</button></div><input type="file" data-upgrade-file accept=".zip,application/zip" hidden>${latestPackage ? `<div class="inline-message section-gap-sm">最近上传：${escapeHtml(latestPackage.fileName || "-")} · ${escapeHtml(latestPackage.uploadedAt || "-")} · ${escapeHtml(formatFileSize(latestPackage.size))}</div>` : `<div class="empty-state section-gap-sm">当前还没有上传本地 ZIP 升级包。</div>`}${latestInference.summary ? `<div class="inline-message section-gap-sm">最近推理测试：${escapeHtml(latestInference.time || "-")} · ${escapeHtml(latestInference.status || "waiting")} · ${escapeHtml(latestInference.summary || "-")}</div>` : ""}</section><section class="panel section-gap"><div class="section-head"><div><h2>升级通道</h2><p>查看边缘计算管理模块本地升级、重启、日志打包和推理测试通道的就绪状态。</p></div></div><div class="channel-grid">${renderUpgradeChannels(upgradeData.channels || [])}</div></section><section class="panel section-gap"><div class="section-head"><div><h2>最近任务</h2><p>这里只展示边缘计算管理模块升级和维护任务，不再和其他模块的记录混排。</p></div></div><div class="task-list">${renderUpgradeTasks(upgradeData.tasks || [])}</div>${state.lastActionOutput ? `<div class="log-box">${escapeHtml(state.lastActionOutput)}</div>` : ""}</section>`;
+  }
+
+  function renderTableHistory(tasks) {
+    if (!(tasks || []).length) return `<div class="empty-state">当前还没有表格上传记录</div>`;
+    return tasks.map((item) => `<article class="task-card"><div class="service-meta"><strong>${escapeHtml(item.fileName || "-")}</strong><span class="status ${statusClass(item.status || "completed")}">${escapeHtml(item.status || "completed")}</span></div><div class="record-meta">${escapeHtml(item.uploadedAt || "-")} · ${escapeHtml(formatFileSize(item.size || 0))} · ${escapeHtml(item.fileType || "table")}</div><p>${escapeHtml(item.summary || "-")}</p><div class="module-foot"><span class="module-label">结构</span><span>${escapeHtml(`${item.rowCount || 0} 行 / ${item.columnCount || 0} 列 / ${item.sheetName || "-"}`)}</span></div></article>`).join("");
+  }
+
+  function renderTablePreview(task) {
+    if (!task) return `<div class="empty-state">当前还没有上传并处理过的数据表格。</div>`;
+    const headers = task.headers || [];
+    const rows = task.previewRows || [];
+    if (!headers.length) return `<div class="empty-state">表格已上传，但没有解析出可预览字段。</div>`;
+    return `<div class="table-wrap"><table class="data-table"><thead><tr>${headers.map((header) => `<th>${escapeHtml(header)}</th>`).join("")}</tr></thead><tbody>${rows.length ? rows.map((row) => `<tr>${headers.map((header) => `<td>${escapeHtml(row[header] ?? "")}</td>`).join("")}</tr>`).join("") : `<tr><td colspan="${headers.length}">当前表格没有数据行。</td></tr>`}</tbody></table></div>`;
+  }
+
+  function renderTablePage(tableData) {
+    const summary = tableData.summary || {};
+    const latest = tableData.latestTask || null;
+    const supportedTypes = (tableData.supportedTypes || []).join(" / ");
+    return `<section class="panel"><div class="section-head"><div><h2>表格处理概况</h2><p>上传 CSV 和 Excel 后，系统会立即生成字段、行列统计和预览摘要，适合先完成结构化数据导入与批量检查。</p></div><span class="status ${statusClass(summary.latestStatus || "waiting")}">${escapeHtml(summary.latestStatus || "waiting")}</span></div><div class="mini-grid mini-grid-logs">${miniCards([{ label: "上传总数", value: summary.totalCount ?? 0, hint: "累计处理过的数据表" }, { label: "CSV 数量", value: summary.csvCount ?? 0, hint: "csv" }, { label: "Excel 数量", value: summary.excelCount ?? 0, hint: "xlsx / xlsm" }, { label: "累计数据行", value: summary.totalRows ?? 0, hint: `最近上传 ${summary.latestUploadedAt || "-"}` }])}</div><div class="action-grid"><button class="action-btn primary" data-table-trigger="upload">上传数据表格</button></div><input type="file" data-table-file accept=".csv,.xlsx,.xlsm" hidden><div class="inline-message section-gap-sm">支持类型：${escapeHtml(supportedTypes || ".csv / .xlsx / .xlsm")}</div>${latest ? `<div class="inline-message section-gap-sm">最近处理：${escapeHtml(latest.fileName || "-")} · ${escapeHtml(latest.fileType || "-")} · ${escapeHtml(latest.summary || "-")}</div>` : `<div class="empty-state section-gap-sm">当前还没有上传数据表格。</div>`}</section><section class="panel section-gap"><div class="section-head"><div><h2>最新导入摘要</h2><p>先看最新表格的结构，再决定后续要不要加字段映射和导出规则。</p></div></div>${latest ? `<div class="mini-grid mini-grid-overview">${miniCards([{ label: "文件名", value: latest.fileName || "-", hint: latest.uploadedAt || "-" }, { label: "工作表", value: latest.sheetName || "-", hint: (latest.worksheetNames || []).join(" / ") || "-" }, { label: "行列规模", value: `${latest.rowCount || 0} / ${latest.columnCount || 0}`, hint: "数据行 / 字段列" }, { label: "空值数量", value: latest.missingCellCount || 0, hint: latest.encoding || latest.delimiter || "-" }])}</div>` : `<div class="empty-state">上传后这里会展示最新表格的结构摘要。</div>`}</section><section class="panel section-gap"><div class="section-head"><div><h2>字段预览</h2><p>这里只展示前几行样本，避免大表格直接铺满主界面。</p></div></div>${renderTablePreview(latest)}</section><section class="panel section-gap"><div class="section-head"><div><h2>最近导入记录</h2><p>保留最近几次表格处理记录，方便回看不同表格的数据规模和处理结果。</p></div></div><div class="task-list">${renderTableHistory(tableData.tasks || [])}</div></section>`;
   }
 
   function renderTracePage(traceData) {
     const summary = traceData.summary || {};
-    return `<section class="panel"><div class="section-head"><div><h2>软件持续运维概况</h2><p>用摘要卡片和检查点看肺功能软件维护闭环，而不是一上来就展示整页时间线。</p></div><span class="status ${statusClass(summary.health)}">${escapeHtml(summary.health || "unknown")}</span></div><div class="mini-grid mini-grid-logs">${miniCards([{ label: "追溯总数", value: summary.totalCount, hint: "累计已写入的肺功能软件运维留痕" }, { label: "分类数量", value: summary.categoryCount, hint: "当前追溯类别数" }, { label: "升级任务", value: summary.taskCount, hint: "已纳入版本与维护任务" }, { label: "日志包", value: summary.bundleCount, hint: "已生成归档 bundle" }])}</div><div class="action-grid"><button class="action-btn primary" data-maint-action="record-validation">记录验证</button><button class="action-btn" data-maint-action="record-baseline">标记基线</button><button class="action-btn" data-maint-action="record-patrol">记录巡检</button></div></section><section class="panel section-gap"><div class="section-head"><div><h2>运行检查点</h2><p>先看肺功能软件的注册、心跳、基线、验证、巡检和最近升级等关键里程碑。</p></div></div><div class="checkpoint-grid">${renderCheckpoints(traceData.checkpoints || [])}</div></section><section class="panel section-gap"><div class="section-head"><div><h2>追溯分类与资产</h2><p>确认肺功能软件当前留痕覆盖范围以及本地落盘文件状态，时间线默认折叠。</p></div><button class="action-btn" data-toggle="trace">${state.showTraceTimeline ? "收起时间线" : "展开时间线"}</button></div><div class="category-grid">${renderTraceCategories(traceData.categories || [])}</div><div class="source-grid">${renderTraceAssets(traceData.assets || [])}</div>${state.showTraceTimeline ? `<div class="record-list section-gap-sm">${renderTraceRecords(traceData.recent || [])}</div>` : `<div class="empty-state section-gap-sm">追溯时间线已折叠，点击右上角按钮再展开查看。</div>`}</section>`;
+    return `<section class="panel"><div class="section-head"><div><h2>软件持续运维概况</h2><p>用摘要卡片和检查点看边缘计算管理模块维护闭环，而不是一上来就展示整页时间线。</p></div><span class="status ${statusClass(summary.health)}">${escapeHtml(summary.health || "unknown")}</span></div><div class="mini-grid mini-grid-logs">${miniCards([{ label: "追溯总数", value: summary.totalCount, hint: "累计已写入的边缘计算管理模块运维留痕" }, { label: "分类数量", value: summary.categoryCount, hint: "当前追溯类别数" }, { label: "升级任务", value: summary.taskCount, hint: "已纳入版本与维护任务" }, { label: "日志包", value: summary.bundleCount, hint: "已生成归档 bundle" }])}</div><div class="action-grid"><button class="action-btn primary" data-maint-action="record-validation">记录验证</button><button class="action-btn" data-maint-action="record-baseline">标记基线</button><button class="action-btn" data-maint-action="record-patrol">记录巡检</button></div></section><section class="panel section-gap"><div class="section-head"><div><h2>运行检查点</h2><p>先看边缘计算管理模块的注册、心跳、基线、验证、巡检和最近升级等关键里程碑。</p></div></div><div class="checkpoint-grid">${renderCheckpoints(traceData.checkpoints || [])}</div></section><section class="panel section-gap"><div class="section-head"><div><h2>追溯分类与资产</h2><p>确认边缘计算管理模块当前留痕覆盖范围以及本地落盘文件状态，时间线默认折叠。</p></div><button class="action-btn" data-toggle="trace">${state.showTraceTimeline ? "收起时间线" : "展开时间线"}</button></div><div class="category-grid">${renderTraceCategories(traceData.categories || [])}</div><div class="source-grid">${renderTraceAssets(traceData.assets || [])}</div>${state.showTraceTimeline ? `<div class="record-list section-gap-sm">${renderTraceRecords(traceData.recent || [])}</div>` : `<div class="empty-state section-gap-sm">追溯时间线已折叠，点击右上角按钮再展开查看。</div>`}</section>`;
   }
 
   function renderAccountsPage(accounts) {
-    return `<section class="panel"><div class="section-head"><div><h2>运维账号</h2><p>保留最小账号集，方便继续调试和演示肺功能软件运维系统。</p></div></div><div class="accounts">${accounts.map((item) => `<div class="account-item"><strong>${escapeHtml(item.username)}</strong> / ${escapeHtml(item.password)} · ${escapeHtml(item.role)}</div>`).join("")}</div></section>`;
+    return `<section class="panel"><div class="section-head"><div><h2>运维账号</h2><p>保留最小账号集，方便继续调试和演示边缘计算管理模块运维系统。</p></div></div><div class="accounts">${accounts.map((item) => `<div class="account-item"><strong>${escapeHtml(item.username)}</strong><div class="record-meta">${escapeHtml(item.password)} · ${escapeHtml(item.role)}</div></div>`).join("")}</div></section>`;
   }
 
   function renderMain(summary, snapshot) {
     if (state.activeView === "overview") return renderOverview(summary, snapshot);
-    if (state.activeView === "node") return renderNodePage(snapshot, state.services, state.lungApp);
+    if (state.activeView === "node") return renderNodePage(snapshot, state.services, state.edgeApp);
     if (state.activeView === "logs") return renderLogsPage(state.logs?.datas || {});
     if (state.activeView === "upgrade") return renderUpgradePage(state.upgrade?.datas || {});
+    if (state.activeView === "tables") return renderTablePage(state.tables?.datas || {});
     if (state.activeView === "trace") return renderTracePage(state.trace?.datas || {});
     return renderAccountsPage(config.defaultAccounts || []);
   }
@@ -394,14 +450,24 @@
         event.target.value = "";
       });
     });
+    app.querySelector('[data-table-trigger="upload"]')?.addEventListener("click", () => {
+      app.querySelector("[data-table-file]")?.click();
+    });
+    app.querySelector("[data-table-file]")?.addEventListener("change", (event) => {
+      const file = event.target.files?.[0];
+      if (!file) return;
+      uploadAndProcessTable(file).catch(renderError).finally(() => {
+        event.target.value = "";
+      });
+    });
     app.querySelector('[data-toggle="logs"]')?.addEventListener("click", () => { state.showRecentLogs = !state.showRecentLogs; render(); });
     app.querySelector('[data-toggle="trace"]')?.addEventListener("click", () => { state.showTraceTimeline = !state.showTraceTimeline; render(); });
-    app.querySelector('[data-lung-action="save"]')?.addEventListener("click", () => saveLungProfile().catch(renderError));
-    app.querySelector('[data-lung-action="autodetect"]')?.addEventListener("click", () => autoDetectLungProfile().catch(renderError));
+    app.querySelector('[data-edge-action="save"]')?.addEventListener("click", () => saveEdgeProfile().catch(renderError));
+    app.querySelector('[data-edge-action="autodetect"]')?.addEventListener("click", () => autoDetectEdgeProfile().catch(renderError));
   }
 
   function renderError(error) {
-    app.innerHTML = `<div class="shell"><section class="panel"><h2>初始化失败</h2><p>肺功能软件运维系统接口没有正常返回数据。</p><div class="log-box">${escapeHtml(String(error))}</div></section></div>`;
+    app.innerHTML = `<div class="shell"><section class="panel"><h2>初始化失败</h2><p>边缘计算管理模块运维系统接口没有正常返回数据。</p><div class="log-box">${escapeHtml(String(error))}</div></section></div>`;
   }
 
   async function handleRouteChange() {

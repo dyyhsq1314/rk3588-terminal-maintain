@@ -40,7 +40,9 @@ $filesToCopy = @(
     "start-edge-maintain-win.cmd",
     "start-edge-maintain-win.ps1",
     "stop-edge-maintain-win.cmd",
-    "stop-edge-maintain-win.ps1"
+    "stop-edge-maintain-win.ps1",
+    "一键启动边缘计算管理模块运维系统.cmd",
+    "一键停止边缘计算管理模块运维系统.cmd"
 )
 
 foreach ($file in $filesToCopy) {
