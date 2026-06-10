@@ -1,6 +1,6 @@
 window.EDGE_MAINTAIN_CONFIG = {
-  projectName: "边缘计算管理模块运维系统",
-  projectCode: "edge_maintain_win_prj",
+  projectName: "运维系统",
+  projectCode: "rk3588_terminal_maintain",
   apiBase: "/action",
   defaultAccounts: [
     { username: "admin", password: "123456", role: "管理员" },

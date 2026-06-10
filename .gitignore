@@ -1,23 +1,36 @@
-.venv/
+﻿# Python
 __pycache__/
-*.pyc
-*.pyo
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
 
+# Node
+node_modules/
+
+# Runtime
+runtime/
 logs/
 uploads/
 backups/
-runtime/
+data/
+*.pid
 
-playwright-tests/node_modules/
-playwright-tests/test-results/
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
 
-data/node_state.json
-data/trace_records.json
-data/upgrade_tasks.json
-data/table_tasks.json
+# OS
+Thumbs.db
+.DS_Store
 
-scripts/node_modules/
-scripts/package.json
-scripts/package-lock.json
-scripts/gen-docx.js
-.claude/
+# Secrets
+*.pem
+*.key
+
+# Large files
+*.zip
+*.tar.gz
+*.whl

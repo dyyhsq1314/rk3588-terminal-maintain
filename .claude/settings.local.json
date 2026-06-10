@@ -1,0 +1,38 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -c \"import ast; ast.parse\\(open\\('app/main.py','r',encoding='utf-8'\\).read\\(\\)\\); print\\('Python OK'\\)\")",
+      "Bash(node -e \"require\\('fs'\\).readFileSync\\('web/assets/maintain-app.js','utf8'\\); console.log\\('JS OK'\\)\")",
+      "Bash(npm list *)",
+      "Bash(npm install *)",
+      "Bash(node scripts/gen-docx.js)",
+      "Bash(npm init *)",
+      "Bash(node *)",
+      "Bash(python *)",
+      "Bash(git add *)",
+      "Bash(git rm *)",
+      "Bash(git commit -m ' *)",
+      "Bash(git push *)",
+      "Bash(pandoc \"C:\\\\Users\\\\29468\\\\Desktop\\\\肺功能维护.docx\" -t plain -o /dev/stdout)",
+      "Bash(mkdir -p \"C:\\\\Users\\\\29468\\\\AppData\\\\Local\\\\Temp\\\\dx_unpack\")",
+      "Read(//c/Users/29468/AppData/Local/Temp/**)",
+      "Bash(unzip -o \"C:\\\\Users\\\\29468\\\\Desktop\\\\肺功能维护.docx\")",
+      "Bash(unzip -p \"C:\\\\Users\\\\29468\\\\Desktop\\\\肺功能维护.docx\" word/document.xml)",
+      "PowerShell(Get-Command *)",
+      "Read(//c/Users/29468/.cargo/bin/**)",
+      "Read(//usr/local/**)",
+      "Read(//c//**)",
+      "Bash(rtk *)",
+      "Bash(/home/hsq/.local/bin/rtk *)",
+      "Read(//c/Users/29468/.local/bin/**)",
+      "Read(//home/29468/.local/bin/**)",
+      "Read(//mnt/**)",
+      "Bash(find /mnt -maxdepth 3 -name \"rtk\")",
+      "Bash(curl -fsSL https://api.github.com/repos/rtk-ai/rtk/releases/latest)",
+      "Bash(curl -fsSL -o /tmp/rtk-win.zip \"https://github.com/rtk-ai/rtk/releases/download/v0.40.0/rtk-x86_64-pc-windows-msvc.zip\")",
+      "Bash(unzip -o /tmp/rtk-win.zip -d /tmp/rtk-win)",
+      "Bash(cp /tmp/rtk-win/rtk.exe /c/Users/29468/bin/rtk.exe)",
+      "Bash(chmod +x /c/Users/29468/bin/rtk.exe)"
+    ]
+  }
+}
