@@ -34,3 +34,6 @@ Thumbs.db
 *.zip
 *.tar.gz
 *.whl
+
+# Code intelligence (local index)
+.codegraph/

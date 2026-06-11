@@ -3,3 +3,4 @@ uvicorn==0.34.0
 psutil==7.0.0
 python-multipart==0.0.20
 openpyxl==3.1.5
+paramiko==3.5.1

@@ -4,6 +4,11 @@
   const views = ["overview", "tables", "node", "upgrade", "logs", "trace", "accounts"];
   const state = {
     activeView: getViewFromHash(),
+    activeDeviceId: null,
+    devices: [],
+    deviceOnline: {},
+    showDeviceModal: false,
+    editingDevice: null,
     summary: null,
     snapshot: null,
     services: null,
@@ -14,10 +19,12 @@
     trace: null,
     actionMessage: "",
     edgeProfileMessage: "",
+    deviceMessage: "",
     edgeDetection: null,
     lastActionOutput: "",
     showRecentLogs: false,
     showTraceTimeline: false,
+    scanResults: [],
     pollTimer: null
   };
 
@@ -35,8 +42,15 @@
       .replace(/'/g, "&#39;");
   }
 
-  async function fetchJson(path) {
-    const response = await fetch(`${config.apiBase}${path}`, { cache: "no-store" });
+  async function fetchJson(path, extraParams = {}) {
+    let url = `${config.apiBase}${path}`;
+    const params = new URLSearchParams(extraParams);
+    if (state.activeDeviceId && !params.has("deviceId")) {
+      params.set("deviceId", state.activeDeviceId);
+    }
+    const qs = params.toString();
+    if (qs) url += (path.includes("?") ? "&" : "?") + qs;
+    const response = await fetch(url, { cache: "no-store" });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     return response.json();
   }
@@ -72,6 +86,89 @@
     };
     return meta[view] || meta.overview;
   }
+
+  // -------------------------------------------------------------------
+  // 设备管理
+  // -------------------------------------------------------------------
+
+  async function loadDevices() {
+    try {
+      const result = await fetch("/deviceList");
+      state.devices = result?.datas?.devices || [];
+      state.deviceOnline = {};
+      state.devices.forEach((d) => {
+        state.deviceOnline[d.deviceId] = d.status === "online";
+      });
+    } catch (err) {
+      state.devices = [];
+      state.deviceOnline = {};
+    }
+  }
+
+  function switchDevice(deviceId) {
+    state.activeDeviceId = deviceId || null;
+    state.summary = null;
+    state.snapshot = null;
+    state.services = null;
+    state.edgeApp = null;
+    state.logs = null;
+    state.upgrade = null;
+    state.tables = null;
+    state.trace = null;
+    switchView(state.activeView, { force: true });
+  }
+
+  async function saveDevice(data) {
+    const result = await postJson("/deviceSave", data);
+    state.deviceMessage = result?.datas?.message || "设备已保存";
+    await loadDevices();
+    if (data.deviceId && !state.activeDeviceId) switchDevice(data.deviceId);
+    render();
+  }
+
+  async function deleteDevice(deviceId) {
+    if (!confirm(`确认删除设备 ${deviceId}？`)) return;
+    const result = await postJson("/deviceDelete", { deviceId });
+    state.deviceMessage = result?.datas?.message || "设备已删除";
+    if (state.activeDeviceId === deviceId) switchDevice(null);
+    await loadDevices();
+    render();
+  }
+
+  async function testDeviceConnection(data) {
+    const result = await postJson("/deviceTestConnection", data);
+    state.deviceMessage = result?.datas?.message
+      || (result?.datas?.connected ? "SSH 连接成功" : "SSH 连接失败");
+    state.lastActionOutput = result?.datas?.deviceInfo || result?.resp_msg || "";
+    render();
+  }
+
+  async function scanDevices() {
+    state.deviceMessage = "正在扫描局域网设备...";
+    render();
+    try {
+      const result = await postJson("/deviceScan", {});
+      state.scanResults = result?.datas?.candidates || [];
+      state.deviceMessage = `扫描完成，发现 ${state.scanResults.length} 个候选设备`;
+    } catch (err) {
+      state.deviceMessage = "扫描失败: " + err.message;
+      state.scanResults = [];
+    }
+    render();
+  }
+
+  async function postJson(path, data) {
+    const response = await fetch(`${config.apiBase}${path}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+      cache: "no-store"
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return response.json();
+  }
+
+  // -------------------------------------------------------------------
 
   async function loadBase(options = {}) {
     const force = Boolean(options.force);
@@ -348,12 +445,46 @@
   }
 
   function renderSidebar(navItems, node) {
-    return `<aside class="sidebar panel"><div class="sidebar-brand"><div class="eyebrow">${escapeHtml(config.projectCode || "rk3588_terminal_maintain")}</div><h1>${escapeHtml(config.projectName || "运维系统")}</h1><p>围绕3588分布式终端的运行、日志、升级和追溯做统一运维。</p></div><div class="sidebar-node"><div class="sidebar-node-label">本机运行节点</div><strong>${escapeHtml(node.nodeId || "-")}</strong><span>${escapeHtml(node.hostname || "-")} · ${escapeHtml(node.ip || "-")}</span></div><nav class="nav-list">${navItems.map((item) => `<button class="nav-item ${item.key === state.activeView ? "nav-item-active" : ""}" data-view="${escapeHtml(item.key)}"><div class="nav-meta"><strong>${escapeHtml(item.label)}</strong><span class="status ${statusClass(item.status)}">${escapeHtml(item.status)}</span></div><span class="nav-hint">${escapeHtml(item.hint)}</span></button>`).join("")}</nav></aside>`;
+    const deviceLabel = state.activeDeviceId
+      ? `已连接: ${state.activeDeviceId}`
+      : "本机模式 (Windows)";
+    const deviceHint = state.activeDeviceId
+      ? "SSH 远端 RK3588 设备"
+      : "使用 psutil 监控本机";
+
+    return `<aside class="sidebar panel">
+      <div class="sidebar-brand">
+        <div class="eyebrow">${escapeHtml(config.projectCode || "rk3588_terminal_maintain")}</div>
+        <h1>${escapeHtml(config.projectName || "运维系统")}</h1>
+        <p>围绕3588分布式终端的运行、日志、升级和追溯做统一运维。</p>
+      </div>
+      <div class="sidebar-device">
+        <div class="sidebar-device-label">目标设备</div>
+        <div class="device-select-row">
+          <select class="device-select" data-device-select>
+            <option value="">🖥 本机 (Windows)</option>
+            ${state.devices.map((d) => `<option value="${escapeHtml(d.deviceId)}" ${d.deviceId === state.activeDeviceId ? "selected" : ""}>📡 ${escapeHtml(d.hostname || d.deviceId)} (${escapeHtml(d.ip)}) ${state.deviceOnline[d.deviceId] ? "🟢" : "🔴"}</option>`).join("")}
+          </select>
+        </div>
+        <div class="device-select-actions">
+          <button class="action-btn-sm" data-device-action="manage">管理设备</button>
+          <button class="action-btn-sm" data-device-action="scan">扫描</button>
+        </div>
+        <div class="sidebar-node-label">${escapeHtml(deviceLabel)}</div>
+        <span class="device-hint">${escapeHtml(deviceHint)}</span>
+        <strong>${escapeHtml(node.hostname || "-")}</strong>
+        <span>${escapeHtml(node.ip || "-")} · ${escapeHtml(node.arch || "-")}</span>
+      </div>
+      <nav class="nav-list">${navItems.map((item) => `<button class="nav-item ${item.key === state.activeView ? "nav-item-active" : ""}" data-view="${escapeHtml(item.key)}"><div class="nav-meta"><strong>${escapeHtml(item.label)}</strong><span class="status ${statusClass(item.status)}">${escapeHtml(item.status)}</span></div><span class="nav-hint">${escapeHtml(item.hint)}</span></button>`).join("")}</nav>
+    </aside>`;
   }
 
   function renderTopbar(node) {
     const meta = viewMeta(state.activeView);
-    return `<section class="panel topbar"><div class="topbar-main"><div><div class="eyebrow">当前模块</div><h2>${escapeHtml(meta[0])}</h2><p>${escapeHtml(meta[1])}</p></div><div class="topbar-actions"><button class="action-btn primary" data-action="refresh">刷新模块</button><button class="action-btn" data-action="heartbeat">写入节点心跳</button></div></div><div class="topbar-foot"><span class="status ${statusClass(node.healthStatus)}">${escapeHtml(node.healthStatus || "unknown")}</span><span class="action-tip">${escapeHtml(state.actionMessage || node.healthSummary || "准备就绪")}</span></div></section>`;
+    const deviceTag = state.activeDeviceId
+      ? `<span class="device-tag">📡 ${escapeHtml(state.activeDeviceId)}</span>`
+      : `<span class="device-tag">💻 本机</span>`;
+    return `<section class="panel topbar"><div class="topbar-main"><div><div class="eyebrow">${deviceTag} 当前模块</div><h2>${escapeHtml(meta[0])}</h2><p>${escapeHtml(meta[1])}</p></div><div class="topbar-actions"><button class="action-btn primary" data-action="refresh">刷新模块</button><button class="action-btn" data-action="heartbeat">写入节点心跳</button></div></div><div class="topbar-foot"><span class="status ${statusClass(node.healthStatus)}">${escapeHtml(node.healthStatus || "unknown")}</span><span class="action-tip">${escapeHtml(state.actionMessage || node.healthSummary || "准备就绪")}</span><span class="last-updated">⏱ ${new Date().toLocaleTimeString()}</span></div></section>`;
   }
 
   function renderOverview(summary, snapshot) {
@@ -367,7 +498,7 @@
     const metrics = snapshot.metrics || [];
     const interfaces = snapshot.interfaces || [];
     const services = servicesResponse?.datas?.services || [];
-    return `<section class="panel"><div class="section-head"><div><h2>运行环境资源</h2><p>聚焦运维系统本机运行环境的状态，便于确认软件运行环境是否稳定。</p></div></div><div class="metric-grid">${renderMetrics(metrics)}</div></section><section class="panel section-gap"><div class="detail-grid"><article class="detail-card"><div class="detail-title">运行节点档案</div><div class="detail-list"><div><span>系统版本</span><strong>${escapeHtml(node.distro || "-")}</strong></div><div><span>内核版本</span><strong>${escapeHtml(node.kernel || "-")}</strong></div><div><span>系统架构</span><strong>${escapeHtml(node.arch || "-")}</strong></div><div><span>CPU 型号</span><strong>${escapeHtml(node.cpuModel || "-")}</strong></div><div><span>CPU 核心</span><strong>${escapeHtml(node.cpuCores || "-")}</strong></div><div><span>软件版本</span><strong>${escapeHtml(node.softwareVersion || "-")}</strong></div></div></article><article class="detail-card"><div class="detail-title">资源摘要</div><div class="detail-list"><div><span>CPU 占用</span><strong>${formatPercent(resources.cpuUsage)}</strong></div><div><span>内存占用</span><strong>${formatPercent(resources.memoryUsage)}</strong></div><div><span>磁盘占用</span><strong>${formatPercent(resources.diskUsage)}</strong></div><div><span>内存用量</span><strong>${escapeHtml(Number(resources.memoryUsedMb || 0).toFixed(0))} / ${escapeHtml(Number(resources.memoryTotalMb || 0).toFixed(0))} MB</strong></div><div><span>磁盘用量</span><strong>${escapeHtml(Number(resources.diskUsedGb || 0).toFixed(1))} / ${escapeHtml(Number(resources.diskTotalGb || 0).toFixed(1))} GB</strong></div><div><span>系统负载</span><strong>${escapeHtml(resources.loadAverage || "-")}</strong></div></div></article></div></section><section class="panel section-gap"><div class="section-head"><div><h2>网络接口</h2><p>用于确认运维系统所在本机当前对外可访问的网卡与地址。</p></div></div>${renderInterfaces(interfaces)}</section><section class="panel section-gap"><div class="section-head"><div><h2>软件相关服务状态</h2><p>通过进程和文件系统两类来源展示 运维系统关键组成状态。</p></div></div>${renderServices(services)}</section>${renderEdgeAppCard(edgeAppResponse)}`;
+    return `<section class="panel"><div class="section-head"><div><h2>运行环境资源</h2><p>聚焦运维系统本机运行环境的状态，便于确认软件运行环境是否稳定。</p></div></div><div class="metric-grid">${renderMetrics(metrics)}</div></section><section class="panel section-gap"><div class="detail-grid"><article class="detail-card"><div class="detail-title">运行节点档案</div><div class="detail-list"><div><span>系统版本</span><strong>${escapeHtml(node.distro || "-")}</strong></div><div><span>内核版本</span><strong>${escapeHtml(node.kernel || "-")}</strong></div><div><span>系统架构</span><strong>${escapeHtml(node.arch || "-")}</strong></div><div><span>CPU 型号</span><strong>${escapeHtml(node.cpuModel || "-")}</strong></div><div><span>CPU 核心</span><strong>${escapeHtml(node.cpuCores || "-")}</strong></div><div><span>软件版本</span><strong>${escapeHtml(node.softwareVersion || "-")}</strong></div></div></article><article class="detail-card"><div class="detail-title">资源摘要</div><div class="detail-list"><div><span>CPU 总负载</span><strong>${formatPercent(resources.cpuUsage)}</strong></div><div><span>最高单核</span><strong>${formatPercent(resources.cpuMaxCore)}</strong></div><div><span>内存占用</span><strong>${formatPercent(resources.memoryUsage)}</strong></div><div><span>磁盘占用</span><strong>${formatPercent(resources.diskUsage)}</strong></div><div><span>内存用量</span><strong>${escapeHtml(Number(resources.memoryUsedMb || 0).toFixed(0))} / ${escapeHtml(Number(resources.memoryTotalMb || 0).toFixed(0))} MB</strong></div><div><span>磁盘用量</span><strong>${escapeHtml(Number(resources.diskUsedGb || 0).toFixed(1))} / ${escapeHtml(Number(resources.diskTotalGb || 0).toFixed(1))} GB</strong></div><div><span>系统负载</span><strong>${escapeHtml(resources.loadAverage || "-")}</strong></div></div></article></div></section><section class="panel section-gap"><div class="section-head"><div><h2>网络接口</h2><p>用于确认运维系统所在本机当前对外可访问的网卡与地址。</p></div></div>${renderInterfaces(interfaces)}</section><section class="panel section-gap"><div class="section-head"><div><h2>软件相关服务状态</h2><p>通过进程和文件系统两类来源展示 运维系统关键组成状态。</p></div></div>${renderServices(services)}</section>${renderEdgeAppCard(edgeAppResponse)}`;
   }
 
   function renderLogsPage(logData) {
@@ -426,7 +557,119 @@
     const snapshot = state.snapshot?.datas || {};
     const node = snapshot.node || {};
     const navItems = getNavItems(summary.modules || []);
-    app.innerHTML = `<div class="shell"><div class="app-frame">${renderSidebar(navItems, node)}<main class="main-content">${renderTopbar(node)}${renderMain(summary, snapshot)}</main></div></div>`;
+    app.innerHTML = `<div class="shell"><div class="app-frame">${renderSidebar(navItems, node)}<main class="main-content">${renderTopbar(node)}${renderMain(summary, snapshot)}</main></div>${renderDeviceModal()}</div>`;
+
+    // --- 设备选择器 ---
+    app.querySelector("[data-device-select]")?.addEventListener("change", (event) => {
+      switchDevice(event.target.value || null);
+    });
+    app.querySelectorAll("[data-device-action]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const action = btn.getAttribute("data-device-action");
+        if (action === "manage") {
+          state.showDeviceModal = true;
+          state.editingDevice = null;
+          state.deviceMessage = "";
+          state.lastActionOutput = "";
+          state.scanResults = [];
+          render();
+        }
+        if (action === "scan") {
+          scanDevices().catch(renderError);
+        }
+      });
+    });
+
+    // --- 设备模态框事件 ---
+    app.querySelectorAll("[data-close-modal]").forEach((el) => {
+      el.addEventListener("click", () => {
+        state.showDeviceModal = false;
+        state.editingDevice = null;
+        state.deviceMessage = "";
+        state.lastActionOutput = "";
+        state.scanResults = [];
+        render();
+      });
+    });
+    app.querySelector("[data-device-save]")?.addEventListener("click", () => {
+      const read = (name) => app.querySelector(`[data-device-field="${name}"]`)?.value?.trim() || "";
+      const logPathsRaw = read("logPaths");
+      const data = {
+        deviceId: read("deviceId"),
+        hostname: read("hostname"),
+        ip: read("ip"),
+        port: parseInt(read("port") || "22", 10),
+        username: read("username"),
+        authType: read("authType"),
+        password: read("password"),
+        privateKeyPath: read("authType") === "key" ? read("password") : "",
+        installDir: read("installDir"),
+        logPaths: logPathsRaw ? logPathsRaw.split("\n").map((s) => s.trim()).filter(Boolean) : [],
+      };
+      if (!data.deviceId || !data.ip) {
+        state.deviceMessage = "设备 ID 和 IP 地址为必填项。";
+        render();
+        return;
+      }
+      if (data.authType === "password") data.password = read("password");
+      saveDevice(data).catch(renderError);
+    });
+    app.querySelector("[data-device-test]")?.addEventListener("click", () => {
+      const read = (name) => app.querySelector(`[data-device-field="${name}"]`)?.value?.trim() || "";
+      const data = {
+        deviceId: read("deviceId") || "test-target",
+        ip: read("ip"),
+        port: parseInt(read("port") || "22", 10),
+        username: read("username"),
+        authType: read("authType"),
+        password: read("authType") === "password" ? read("password") : "",
+        privateKeyPath: read("authType") === "key" ? read("password") : "",
+      };
+      if (!data.ip) {
+        state.deviceMessage = "请先填写 IP 地址。";
+        render();
+        return;
+      }
+      testDeviceConnection(data).catch(renderError);
+    });
+    app.querySelector("[data-device-scan-trigger]")?.addEventListener("click", () => {
+      scanDevices().catch(renderError);
+    });
+    app.querySelectorAll("[data-device-edit]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.getAttribute("data-device-edit");
+        const d = state.devices.find((x) => x.deviceId === id);
+        if (d) {
+          state.editingDevice = d;
+          state.deviceMessage = "";
+          state.lastActionOutput = "";
+          state.scanResults = [];
+          render();
+        }
+      });
+    });
+    app.querySelectorAll("[data-device-delete]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        deleteDevice(btn.getAttribute("data-device-delete")).catch(renderError);
+      });
+    });
+    app.querySelectorAll("[data-device-fill]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const ip = btn.getAttribute("data-device-fill");
+        const hostname = btn.getAttribute("data-fill-hostname") || ip;
+        const ipEl = app.querySelector('[data-device-field="ip"]');
+        const hostEl = app.querySelector('[data-device-field="hostname"]');
+        const idEl = app.querySelector('[data-device-field="deviceId"]');
+        if (ipEl) ipEl.value = ip;
+        if (hostEl) hostEl.value = hostname;
+        if (idEl && !idEl.value) idEl.value = "rk3588-" + ip.split(".").pop();
+        state.deviceMessage = `已填入 ${ip}`;
+        state.lastActionOutput = "";
+        render();
+      });
+    });
+
+    // --- 导航和其他事件 ---
     app.querySelectorAll("[data-view]").forEach((button) => {
       button.addEventListener("click", () => {
         const nextView = button.getAttribute("data-view");
@@ -466,6 +709,53 @@
     app.querySelector('[data-edge-action="autodetect"]')?.addEventListener("click", () => autoDetectEdgeProfile().catch(renderError));
   }
 
+  function renderDeviceModal() {
+    if (!state.showDeviceModal) return "";
+    const edit = state.editingDevice || {};
+    const scanHtml = state.scanResults.length
+      ? `<div class="scan-results section-gap-sm"><div class="section-head"><h3>扫描结果 (${state.scanResults.length})</h3></div><div class="scan-list">${state.scanResults.map((d) => `<div class="scan-item" data-scan-ip="${escapeHtml(d.ip)}" data-scan-hostname="${escapeHtml(d.hostname || d.ip)}"><strong>${escapeHtml(d.ip)}</strong><span>${escapeHtml(d.hostname || "")} · SSH ${d.sshOpen ? "🟢" : "🔴"}</span><button class="action-btn-sm" data-device-fill="${escapeHtml(d.ip)}" data-fill-hostname="${escapeHtml(d.hostname || d.ip)}">填入</button></div>`).join("")}</div></div>`
+      : "";
+
+    return `<div class="modal-overlay" data-close-modal>
+      <div class="modal-panel" onclick="event.stopPropagation()">
+        <div class="modal-header">
+          <h2>${edit.deviceId ? "编辑设备" : "新增 RK3588 设备"}</h2>
+          <button class="action-btn-sm" data-close-modal>✕</button>
+        </div>
+        <div class="modal-body">
+          <div class="config-form">
+            <label class="form-field"><span>设备 ID *</span><input data-device-field="deviceId" value="${escapeHtml(edit.deviceId || "")}" placeholder="rk3588-001"></label>
+            <label class="form-field"><span>主机名</span><input data-device-field="hostname" value="${escapeHtml(edit.hostname || "")}" placeholder="rk3588-nano-1"></label>
+            <label class="form-field"><span>IP 地址 *</span><input data-device-field="ip" value="${escapeHtml(edit.ip || "")}" placeholder="192.168.1.100"></label>
+            <label class="form-field"><span>SSH 端口</span><input data-device-field="port" value="${escapeHtml(edit.port || "22")}" type="number"></label>
+            <label class="form-field"><span>用户名</span><input data-device-field="username" value="${escapeHtml(edit.username || "root")}"></label>
+            <label class="form-field"><span>认证方式</span><select data-device-field="authType"><option value="password" ${edit.authType === "key" ? "" : "selected"}>密码</option><option value="key" ${edit.authType === "key" ? "selected" : ""}>密钥</option></select></label>
+            <label class="form-field"><span>密码 / 密钥路径</span><input data-device-field="password" value="${escapeHtml(edit.password || edit.privateKeyPath || "")}" placeholder="密码 或 私钥路径"></label>
+            <label class="form-field"><span>安装目录</span><input data-device-field="installDir" value="${escapeHtml(edit.installDir || "/opt/edge-app")}"></label>
+            <label class="form-field form-field-wide"><span>日志路径 (每行一个)</span><textarea data-device-field="logPaths">${escapeHtml((edit.logPaths || []).join("\n"))}</textarea></label>
+          </div>
+          ${scanHtml}
+          ${state.deviceMessage ? `<div class="inline-message">${escapeHtml(state.deviceMessage)}</div>` : ""}
+          ${state.lastActionOutput ? `<div class="log-box">${escapeHtml(state.lastActionOutput)}</div>` : ""}
+        </div>
+        <div class="modal-footer">
+          <div class="device-list section-gap-sm">
+            <div class="section-head"><h3>已注册设备</h3></div>
+            ${state.devices.length
+              ? state.devices.map((d) => `<div class="device-item"><div><strong>${escapeHtml(d.deviceId)}</strong><span class="subtle">${escapeHtml(d.ip)} · ${escapeHtml(d.hostname)}</span></div><div><span class="status ${statusClass(d.status)}">${escapeHtml(d.status)}</span><button class="action-btn-sm" data-device-edit="${escapeHtml(d.deviceId)}">编辑</button><button class="action-btn-sm danger" data-device-delete="${escapeHtml(d.deviceId)}">删除</button></div></div>`).join("")
+              : `<div class="empty-state">暂无设备，请添加 RK3588 设备</div>`}
+          </div>
+          <div class="form-actions">
+            <button class="action-btn primary" data-device-save>保存设备</button>
+            <button class="action-btn" data-device-test>测试连接</button>
+            <button class="action-btn" data-device-scan-trigger>扫描局域网</button>
+            <button class="action-btn" data-close-modal>关闭</button>
+          </div>
+        </div>
+      </div>
+    </div>`;
+  }
+
   function renderError(error) {
     app.innerHTML = `<div class="shell"><section class="panel"><h2>初始化失败</h2><p>运维系统接口没有正常返回数据。</p><div class="log-box">${escapeHtml(String(error))}</div></section></div>`;
   }
@@ -474,7 +764,15 @@
     await switchView(getViewFromHash(), { keepMessage: true });
   }
 
+  async function init() {
+    await loadDevices();
+    await handleRouteChange();
+  }
+
   window.addEventListener("hashchange", () => { handleRouteChange().catch(renderError); });
-  handleRouteChange().catch(renderError);
-  state.pollTimer = window.setInterval(() => { refreshCurrent({ keepMessage: true }).catch(() => {}); }, 20000);
+  init().catch(renderError);
+  state.pollTimer = window.setInterval(async () => {
+    await loadDevices();
+    await refreshCurrent({ keepMessage: true }).catch(() => {});
+  }, 2000);
 })();
